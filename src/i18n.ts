@@ -116,14 +116,6 @@ export interface Translations {
     lockBtn: string;
     lockingBtn: string;
     lockedSuccess: (name: string) => string;
-    permanentLinkTitle: string;
-    permanentLinkDesc: string;
-    apkUrlLabel: string;
-    apkUrlPlaceholder: string;
-    savePermanentLinkBtn: string;
-    savingPermanentLinkBtn: string;
-    permanentLinkSaved: (name: string) => string;
-    permanentLinkLocalTip: string;
     lockOnPublishLabel: string;
     storageInvalidToken: string;
     storageAuthRejected: (repo: string) => string;
@@ -134,6 +126,7 @@ export interface Translations {
     firebaseConnectingBtn: string;
     firebaseDisconnectBtn: string;
     firebaseWrongAccount: (expected: string) => string;
+    firebaseUnauthorizedDomain: (host: string) => string;
     firebaseSavedSuccess: (name: string) => string;
   };
   footer: {
@@ -266,16 +259,6 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       lockBtn: 'ቋሚ አድርግ',
       lockingBtn: 'በመቆለፍ ላይ...',
       lockedSuccess: (name) => `«${name}» ቋሚ ተደርጎ ተቆልፏል! ከዚህ በኋላ በአድሚን አይጠፋም።`,
-      permanentLinkTitle: 'ቋሚ የAPK ሊንክ ያገናኙ (GitHub Releases ወይም Google Drive)',
-      permanentLinkDesc:
-        'የጓደኛዎን GitHub ሳይነኩ የተለቀቀውን የAPK ማውረጃ ሊንክ እዚህ ያገናኙ — በቀጥታ ቋሚ ሆኖ ይቆለፋልና በአድሚን አይጠፋም።',
-      apkUrlLabel: 'የAPK ማውረጃ ሊንክ (HTTPS URL)',
-      apkUrlPlaceholder: 'https://github.com/.../releases/download/v1.0/app.apk',
-      savePermanentLinkBtn: 'ቋሚ አድርገህ አገናኝ',
-      savingPermanentLinkBtn: 'በማገናኘት ላይ...',
-      permanentLinkSaved: (name) => `«${name}» እንደ ቋሚ አፕሊኬሽን ተገናኝቷል!`,
-      permanentLinkLocalTip:
-        'ማሳሰቢያ: ያለ Token ቋሚ እንዲሆን APKውን ቀጥታ GitHub Releases ላይ ይልቀቁ (ወይም PERMANENT_APK_URL / GITHUB_TOKEN በRender Environment ውስጥ ያስገቡ)።',
       lockOnPublishLabel: 'ከተለቀቀ በኋላ ቋሚ ይሁን (በአድሚን እንዳይጠፋ)',
       storageInvalidToken:
         'የገባው GITHUB_TOKEN ቅርፅ ትክክል አይደለም (በghp_ ወይም github_pat_ መጀመር አለበት) — አሁን ጊዜያዊ ዲስክ ላይ ነው።',
@@ -284,14 +267,16 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       storageRepoError: (repo) =>
         `ከGitHub ሪፖዚተሪ (${repo}) ጋር መገናኘት አልተቻለም — ጊዜያዊ ዲስክ ላይ ነው።`,
       firebaseSyncActive: (email) =>
-        `Firebase Database በርቷል (${email}) — እዚህ የሚጫኑት APK ፋይሎችና ሊንኮች በDatabase ውስጥ ቋሚ ሆነው 24/7 መቼም አይጠፉም።`,
+        `Firebase Database በርቷል (${email}) — እዚህ የሚጫኑት APK ፋይሎች በDatabase ውስጥ ቋሚ ሆነው 24/7 መቼም አይጠፉም።`,
       firebaseSyncPrompt:
-        'APK ፋይሉን በቀጥታ ወደ ቋሚው Firebase Database ለመጫን «Google አረጋግጥ» (bereketmelaku08@gmail.com) የሚለውን አንድ ጊዜ ይጫኑ።',
+        'ከታች ያለውን ሳጥን በመጠቀም APK ፋይሉን ወዲያውኑ ወደ ድረ-ገጹ መጫን ይችላሉ። ከፈለጉ (በተፈቀደ ዶሜይን ላይ) በቀጥታ ወደ Firebase ለመጫን «Google አረጋግጥ» ይጫኑ።',
       firebaseConnectBtn: 'Google አረጋግጥ (Firebase Sync)',
       firebaseConnectingBtn: 'በማገናኘት ላይ...',
       firebaseDisconnectBtn: 'Google አውጣ',
       firebaseWrongAccount: (expected) =>
         `እባክዎ በተፈቀደው የአድሚን Gmail (${expected}) ብቻ ይግቡ።`,
+      firebaseUnauthorizedDomain: (host) =>
+        `Google Sync በዚህ አድራሻ (${host}) ላይ ስላልተፈቀደ ቀርቷል፤ ነገር ግን ከታች ባለው «ፋይል ኤፒኬ አፕሎድ ለማድረግ» ሳጥን ያለ ምንም ችግር ወዲያውኑ APK መጫን ይችላሉ።`,
       firebaseSavedSuccess: (name) =>
         `«${name}» በFirebase Firestore ውስጥ በቋሚነት ተመዝግቧል! ከዚህ በኋላ መቼም አይጠፋም።`,
     },
@@ -424,16 +409,6 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       lockBtn: 'Lock Permanent',
       lockingBtn: 'Locking...',
       lockedSuccess: (name) => `"${name}" is now locked as permanent and cannot be deleted by admin.`,
-      permanentLinkTitle: 'Link a Permanent APK (GitHub Releases or Google Drive)',
-      permanentLinkDesc:
-        'Safely connect a published APK link without modifying anyone else’s repository. It is automatically locked so admin cannot delete it.',
-      apkUrlLabel: 'APK Download Link (HTTPS URL)',
-      apkUrlPlaceholder: 'https://github.com/.../releases/download/v1.0/app.apk',
-      savePermanentLinkBtn: 'Save as Permanent App',
-      savingPermanentLinkBtn: 'Linking...',
-      permanentLinkSaved: (name) => `"${name}" has been linked as a permanent protected app!`,
-      permanentLinkLocalTip:
-        'Tip: Publish directly to GitHub Releases for zero-token persistence, or set PERMANENT_APK_URL / GITHUB_TOKEN in Render Environment.',
       lockOnPublishLabel: 'Lock as permanent after publishing (prevent deletion)',
       storageInvalidToken:
         'The configured GITHUB_TOKEN format is invalid (must start with ghp_ or github_pat_) — currently using temporary disk.',
@@ -442,14 +417,16 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       storageRepoError: (repo) =>
         `Could not connect to GitHub repository (${repo}) — currently using temporary disk.`,
       firebaseSyncActive: (email) =>
-        `Firebase Database is active (${email}) — uploaded APKs and links stay permanent 24/7 across server restarts.`,
+        `Firebase Database is active (${email}) — uploaded APKs stay permanent 24/7 across server restarts.`,
       firebaseSyncPrompt:
-        'Tap "Verify Google" (bereketmelaku08@gmail.com) once so APKs you upload are saved permanently inside Firebase Database.',
+        'You can upload your APK immediately using the upload box below. Optionally tap "Verify Google" on an authorized domain to sync directly into Firebase Database.',
       firebaseConnectBtn: 'Verify Google (Firebase Sync)',
       firebaseConnectingBtn: 'Connecting...',
       firebaseDisconnectBtn: 'Disconnect Google',
       firebaseWrongAccount: (expected) =>
         `Please sign in with the authorized admin Gmail (${expected}).`,
+      firebaseUnauthorizedDomain: (host) =>
+        `Google Sync is not enabled for this host (${host}), but you can still upload and publish APKs immediately using the upload box below.`,
       firebaseSavedSuccess: (name) =>
         `"${name}" has been saved permanently in Firebase Firestore!`,
     },
