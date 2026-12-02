@@ -20,16 +20,10 @@ export function DownloadSection({
   onRefresh,
   onBack,
 }: DownloadSectionProps) {
-  const handleDownloadClick = (appId: string) => {
+  const handleDownloadTrigger = () => {
     window.setTimeout(() => {
       onRefresh();
-    }, 1200);
-    const link = document.createElement('a');
-    link.href = `/api/apps/${encodeURIComponent(appId)}/download`;
-    link.setAttribute('download', '');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    }, 1500);
   };
 
   return (
@@ -135,14 +129,14 @@ export function DownloadSection({
               </div>
 
               <div className="shrink-0 sm:pl-4">
-                <button
-                  type="button"
-                  onClick={() => handleDownloadClick(app.id)}
+                <a
+                  href={app.externalUrl || `/api/apps/${encodeURIComponent(app.id)}/download`}
+                  onClick={handleDownloadTrigger}
                   className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-900 px-6 py-3 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-blue-800 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-800 focus-visible:ring-offset-2 sm:w-auto"
                 >
                   <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{t.download.downloadBtn}</span>
-                </button>
+                </a>
               </div>
             </article>
           ))}

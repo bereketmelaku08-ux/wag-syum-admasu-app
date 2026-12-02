@@ -1,0 +1,176 @@
+{
+  "entities": {
+    "SchoolApk": {
+      "title": "School APK Release",
+      "description": "Permanent published Android APK entry stored in Cloud Firestore (supporting both direct chunked APK binaries and verified external HTTPS links).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the APK entry."
+        },
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the Android application."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Application version string."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Short bilingual description for students and visitors."
+        },
+        "originalFilename": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[^/\\\\]+\\.(apk|APK)$",
+          "description": "Android package filename ending in .apk."
+        },
+        "storageKind": {
+          "type": "string",
+          "enum": ["external_link", "firestore_chunks"],
+          "description": "Indicates whether the APK binary is stored as Firestore chunks or a verified HTTPS link."
+        },
+        "externalUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Allowlisted HTTPS download URL when storageKind is external_link; empty string when firestore_chunks."
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Number of binary chunks stored in the chunks subcollection (0 for external links)."
+        },
+        "sizeBytes": {
+          "type": "number",
+          "description": "APK file size in bytes."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["uploading", "staged", "published"],
+          "description": "Lifecycle status; immutable once published."
+        },
+        "isPermanent": {
+          "type": "boolean",
+          "description": "Terminal permanent lock flag preventing deletion or unpublishing once published."
+        },
+        "downloadCount": {
+          "type": "number",
+          "description": "Recorded download counter."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase UID of the verified administrator who created the entry."
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created/published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "id",
+        "appName",
+        "version",
+        "description",
+        "originalFilename",
+        "storageKind",
+        "externalUrl",
+        "chunkCount",
+        "sizeBytes",
+        "status",
+        "isPermanent",
+        "downloadCount",
+        "createdByUid",
+        "publishedAt",
+        "updatedAt"
+      ]
+    },
+    "ApkChunk": {
+      "title": "APK Binary Chunk",
+      "description": "Fixed-size raw binary slice (<= 750 KB) of an uploaded Android .apk file stored under an app release.",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number"
+        },
+        "payload": {
+          "type": "string",
+          "description": "Raw binary bytes stored as Firestore Bytes value."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": ["appId", "chunkIndex", "payload", "createdByUid"]
+    },
+    "AdminRole": {
+      "title": "Admin Role Record",
+      "description": "Verified administrator UID record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/apps/{appId}": {
+      "schema": {
+        "$ref": "#/entities/SchoolApk"
+      },
+      "description": "APK release catalog documents (publicly readable once published, permanently locked against deletion)."
+    },
+    "/apps/{appId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/ApkChunk"
+      },
+      "description": "Binary slices of uploaded APK files governed by parent release Master Gate rules."
+    },
+    "/admins/{uid}": {
+      "schema": {
+        "$ref": "#/entities/AdminRole"
+      },
+      "description": "Read-only admin membership records isolated from public access."
+    }
+  }
+}

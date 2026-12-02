@@ -128,6 +128,13 @@ export interface Translations {
     storageInvalidToken: string;
     storageAuthRejected: (repo: string) => string;
     storageRepoError: (repo: string) => string;
+    firebaseSyncActive: (email: string) => string;
+    firebaseSyncPrompt: string;
+    firebaseConnectBtn: string;
+    firebaseConnectingBtn: string;
+    firebaseDisconnectBtn: string;
+    firebaseWrongAccount: (expected: string) => string;
+    firebaseSavedSuccess: (name: string) => string;
   };
   footer: {
     copyright: (year: number) => string;
@@ -216,7 +223,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       logout: 'ውጣ',
       uploadTitle: 'ፋይል ኤፒኬ አፕሎድ ለማድረግ',
       uploadDesc:
-        'ከስልክዎ ወይም ከኮምፒውተርዎ የኤፒኬ (.apk) ፋይል ይምረጡ፣ አፕሎድ ያድርጉና 100% ሲሞላ «ልቀቅ» የሚለውን ይጫኑ።',
+        'ከስልክዎ ወይም ከኮምፒውተርዎ የኤፒኬ (.apk) ፋይል ይምረጡ፤ በቀጥታ ወደ Firebase Database ተጭኖ 100% ሲሞላ «ልቀቅ» ብለው 24/7 ቋሚ ያድርጉት።',
       pickFileTitle: 'ፋይል ኤፒኬ አፕሎድ ለማድረግ ይምረጡ',
       pickFileHint: 'ይህንን ሲነኩ ወደ ስልክዎ ፋይሎች (Internal Storage) ይወስድዎታል · .apk እስከ 250 MB',
       sizePrefix: 'መጠን:',
@@ -276,6 +283,17 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
         `GitHub ለ${repo} የገባውን GITHUB_TOKEN አልተቀበለውም — ጊዜያዊ ዲስክ ላይ ስለሆነ Render ሲተኛ ይጠፋል።`,
       storageRepoError: (repo) =>
         `ከGitHub ሪፖዚተሪ (${repo}) ጋር መገናኘት አልተቻለም — ጊዜያዊ ዲስክ ላይ ነው።`,
+      firebaseSyncActive: (email) =>
+        `Firebase Database በርቷል (${email}) — እዚህ የሚጫኑት APK ፋይሎችና ሊንኮች በDatabase ውስጥ ቋሚ ሆነው 24/7 መቼም አይጠፉም።`,
+      firebaseSyncPrompt:
+        'APK ፋይሉን በቀጥታ ወደ ቋሚው Firebase Database ለመጫን «Google አረጋግጥ» (bereketmelaku08@gmail.com) የሚለውን አንድ ጊዜ ይጫኑ።',
+      firebaseConnectBtn: 'Google አረጋግጥ (Firebase Sync)',
+      firebaseConnectingBtn: 'በማገናኘት ላይ...',
+      firebaseDisconnectBtn: 'Google አውጣ',
+      firebaseWrongAccount: (expected) =>
+        `እባክዎ በተፈቀደው የአድሚን Gmail (${expected}) ብቻ ይግቡ።`,
+      firebaseSavedSuccess: (name) =>
+        `«${name}» በFirebase Firestore ውስጥ በቋሚነት ተመዝግቧል! ከዚህ በኋላ መቼም አይጠፋም።`,
     },
     footer: {
       copyright: (year) => `© ${year} ዋግ ስዩም አድማሱ ወሰን 2ኛ ደረጃ ትምህርት ቤት — የመተግበሪያ ማውረጃ ፖርታል`,
@@ -361,9 +379,9 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       loginFailedError: 'Unable to log in.',
       adminLabel: 'Admin',
       logout: 'Logout',
-      uploadTitle: 'Upload APK File',
+      uploadTitle: 'Upload APK File to Permanent Database',
       uploadDesc:
-        'Choose an APK (.apk) file from your phone or computer, upload it to 100%, and tap "Publish" to release it.',
+        'Choose an APK (.apk) file from your phone or computer, upload it directly into the Firebase database to 100%, and tap "Publish" to lock it 24/7.',
       pickFileTitle: 'Choose APK File to Upload',
       pickFileHint: 'Tapping this opens your phone storage / file manager · .apk up to 250 MB',
       sizePrefix: 'Size:',
@@ -423,6 +441,17 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
         `GitHub rejected the GITHUB_TOKEN for ${repo} — currently using temporary disk (files clear on sleep).`,
       storageRepoError: (repo) =>
         `Could not connect to GitHub repository (${repo}) — currently using temporary disk.`,
+      firebaseSyncActive: (email) =>
+        `Firebase Database is active (${email}) — uploaded APKs and links stay permanent 24/7 across server restarts.`,
+      firebaseSyncPrompt:
+        'Tap "Verify Google" (bereketmelaku08@gmail.com) once so APKs you upload are saved permanently inside Firebase Database.',
+      firebaseConnectBtn: 'Verify Google (Firebase Sync)',
+      firebaseConnectingBtn: 'Connecting...',
+      firebaseDisconnectBtn: 'Disconnect Google',
+      firebaseWrongAccount: (expected) =>
+        `Please sign in with the authorized admin Gmail (${expected}).`,
+      firebaseSavedSuccess: (name) =>
+        `"${name}" has been saved permanently in Firebase Firestore!`,
     },
     footer: {
       copyright: (year) =>

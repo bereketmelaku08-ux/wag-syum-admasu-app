@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Download, GraduationCap, Languages, ShieldCheck } from 'lucide-react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { TopBar } from './components/TopBar';
 import { DownloadSection } from './components/DownloadSection';
 import { AdminSection } from './components/AdminSection';
+import {
+  OperationType,
+  db,
+  firestoreTimestampToIso,
+  handleFirestoreError,
+  normalizeAllowedExternalApkUrl,
+} from './firebase';
 import { TRANSLATIONS } from './i18n';
 import type { Locale } from './i18n';
-import type { AppView, PublicApk } from './types';
+import type { AdminApk, AppView, PublicApk } from './types';
 
 const CREST_IMAGE = '/assets/aistudio/file_00000000aa54821197f0d52e4e3fe801_57393726.png';
 const CAMPUS_IMAGE = '/src/assets/images/wag_siyu_campus_1795336223673.jpg';
@@ -23,7 +31,8 @@ function getInitialLocale(): Locale {
 export default function App() {
   const [locale, setLocale] = useState<Locale>(getInitialLocale);
   const [currentView, setCurrentView] = useState<AppView>('home');
-  const [publishedApps, setPublishedApps] = useState<PublicApk[]>([]);
+  const [serverApps, setServerApps] = useState<PublicApk[]>([]);
+  const [firestoreApps, setFirestoreApps] = useState<AdminApk[]>([]);
   const [loadingApps, setLoadingApps] = useState(true);
   const [appsError, setAppsError] = useState<string | null>(null);
 
@@ -50,26 +59,109 @@ export default function App() {
     document.title = `${t.schoolName} — APK Portal`;
   }, [locale, t.schoolName]);
 
-  const fetchPublishedApps = useCallback(async () => {
-    setLoadingApps(true);
-    setAppsError(null);
-    try {
-      const res = await fetch('/api/apps');
-      const data = (await res.json()) as { apps?: PublicApk[]; error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || t.admin.fetchAppsError);
+  const fetchPublishedApps = useCallback(
+    async (forceRefresh = false) => {
+      setLoadingApps(true);
+      setAppsError(null);
+      try {
+        const endpoint = forceRefresh ? '/api/apps?refresh=1' : '/api/apps';
+        const res = await fetch(endpoint, { cache: 'no-store' });
+        const data = (await res.json()) as { apps?: PublicApk[]; error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || t.admin.fetchAppsError);
+        }
+        setServerApps(data.apps || []);
+      } catch (err) {
+        setAppsError(err instanceof Error ? err.message : t.admin.networkError);
+      } finally {
+        setLoadingApps(false);
       }
-      setPublishedApps(data.apps || []);
-    } catch (err) {
-      setAppsError(err instanceof Error ? err.message : t.admin.networkError);
-    } finally {
-      setLoadingApps(false);
-    }
-  }, [t.admin.fetchAppsError, t.admin.networkError]);
+    },
+    [t.admin.fetchAppsError, t.admin.networkError]
+  );
 
   useEffect(() => {
     void fetchPublishedApps();
   }, [fetchPublishedApps]);
+
+  useEffect(() => {
+    const appsQuery = query(collection(db, 'apps'), where('status', '==', 'published'));
+    const unsubscribe = onSnapshot(
+      appsQuery,
+      (snapshot) => {
+        const items: AdminApk[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as Record<string, unknown>;
+          const storageKind =
+            data.storageKind === 'firestore_chunks' ? 'firestore_chunks' : 'external_link';
+          const chunkCount =
+            typeof data.chunkCount === 'number' && data.chunkCount > 0 ? Math.floor(data.chunkCount) : 0;
+          const rawUrl = typeof data.externalUrl === 'string' ? data.externalUrl : '';
+          const verified = storageKind === 'external_link' ? normalizeAllowedExternalApkUrl(rawUrl) : null;
+          if (storageKind === 'external_link' && !verified) return;
+          if (storageKind === 'firestore_chunks' && chunkCount <= 0) return;
+
+          const publishedIso = firestoreTimestampToIso(data.publishedAt) || new Date().toISOString();
+          items.push({
+            id: typeof data.id === 'string' ? data.id : docSnap.id,
+            appName:
+              typeof data.appName === 'string' && data.appName.trim()
+                ? data.appName
+                : 'ዋግ ስዩም አፕሊኬሽን',
+            version: typeof data.version === 'string' && data.version.trim() ? data.version : '1.0',
+            description: typeof data.description === 'string' ? data.description : '',
+            originalFilename:
+              typeof data.originalFilename === 'string' && data.originalFilename.trim()
+                ? data.originalFilename
+                : verified?.inferredFilename || 'wag-siyum-app.apk',
+            sizeBytes: typeof data.sizeBytes === 'number' && data.sizeBytes > 0 ? data.sizeBytes : 0,
+            status: 'published',
+            uploadedAt: publishedIso,
+            publishedAt: publishedIso,
+            downloadCount: typeof data.downloadCount === 'number' ? data.downloadCount : 0,
+            isPermanent: true,
+            sourceType: 'firestore',
+            storageKind,
+            chunkCount,
+            ...(verified ? { externalUrl: verified.url } : {}),
+          });
+        });
+        items.sort((a, b) => {
+          const tA = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+          const tB = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+          return tB - tA;
+        });
+        setFirestoreApps(items);
+        setLoadingApps(false);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'apps');
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  const publishedApps = useMemo<PublicApk[]>(() => {
+    const seenIds = new Set<string>();
+    const seenUrls = new Set<string>();
+    const merged: PublicApk[] = [];
+
+    for (const fsApp of firestoreApps) {
+      seenIds.add(fsApp.id);
+      if (fsApp.externalUrl) seenUrls.add(fsApp.externalUrl);
+      const { status: _s, uploadedAt: _u, sourceType: _st, ...pub } = fsApp;
+      merged.push(pub);
+    }
+
+    for (const srvApp of serverApps) {
+      if (seenIds.has(srvApp.id)) continue;
+      if (srvApp.externalUrl && seenUrls.has(srvApp.externalUrl)) continue;
+      seenIds.add(srvApp.id);
+      merged.push(srvApp);
+    }
+
+    return merged;
+  }, [firestoreApps, serverApps]);
 
   useEffect(() => {
     const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
@@ -259,7 +351,7 @@ export default function App() {
             loading={loadingApps}
             error={appsError}
             t={t}
-            onRefresh={() => void fetchPublishedApps()}
+            onRefresh={() => void fetchPublishedApps(true)}
             onBack={() => handleNavigate('home')}
           />
         )}
@@ -268,6 +360,7 @@ export default function App() {
           <AdminSection
             authToken={authToken}
             adminUsername={adminUsername}
+            firestoreApps={firestoreApps}
             t={t}
             onLoginSuccess={(token, user) => {
               setAuthToken(token);
@@ -277,7 +370,7 @@ export default function App() {
               setAuthToken(null);
               setAdminUsername(null);
             }}
-            onPublicDataChanged={() => void fetchPublishedApps()}
+            onPublicDataChanged={() => void fetchPublishedApps(true)}
             onBack={() => handleNavigate('home')}
           />
         )}
@@ -286,7 +379,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-500">
         <div className="mx-auto max-w-5xl space-y-1.5 px-4 sm:px-6">
           <p>{t.footer.copyright(new Date().getFullYear())}</p>
-          <p className="font-medium text-slate-700">@ BEREKET MELAKU(BEKI)</p>
+          <p className="font-medium text-slate-700">@bereket bekiii app website</p>
         </div>
       </footer>
     </div>

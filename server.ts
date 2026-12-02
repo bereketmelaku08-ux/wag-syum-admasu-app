@@ -107,6 +107,30 @@ const PERMANENT_APK_DIR = path.resolve(process.cwd(), 'permanent-apks');
 const PERMANENT_MANIFEST_FILE = path.resolve(process.cwd(), 'permanent-apps.json');
 const TMP_UPLOAD_DIR = path.resolve(os.tmpdir(), 'wagsiyum-apk-uploads');
 const METADATA_FILE = path.resolve(DATA_DIR, 'apps.json');
+const FIREBASE_CONFIG_FILE = path.resolve(process.cwd(), 'firebase-applet-config.json');
+
+interface FirebasePublicConfig {
+  projectId: string;
+  databaseId: string;
+}
+
+function loadFirebasePublicConfig(): FirebasePublicConfig | null {
+  try {
+    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return null;
+    const raw = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    const projectId = (raw.projectId || '').trim();
+    const databaseId = (raw.firestoreDatabaseId || '(default)').trim();
+    if (!projectId || projectId.startsWith('remixed-')) return null;
+    return { projectId, databaseId };
+  } catch {
+    return null;
+  }
+}
+
+const FIREBASE_PUBLIC_CONFIG = loadFirebasePublicConfig();
 
 fs.mkdirSync(APK_DIR, { recursive: true });
 fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
@@ -585,9 +609,12 @@ const publicMirrorCache = new Map<
 >();
 const PUBLIC_MIRROR_TTL_MS = 60 * 1000;
 
-async function fetchPublicMirrorRepo(repoSlug: string): Promise<ResolvedPermanentApp[]> {
+async function fetchPublicMirrorRepo(
+  repoSlug: string,
+  forceRefresh = false
+): Promise<ResolvedPermanentApp[]> {
   const cached = publicMirrorCache.get(repoSlug);
-  if (cached && Date.now() - cached.fetchedAt < PUBLIC_MIRROR_TTL_MS) {
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < PUBLIC_MIRROR_TTL_MS) {
     return cached.items;
   }
 
@@ -660,7 +687,7 @@ async function fetchPublicMirrorRepo(repoSlug: string): Promise<ResolvedPermanen
   }
 }
 
-async function fetchPublicMirrorApps(): Promise<ResolvedPermanentApp[]> {
+async function fetchPublicMirrorApps(forceRefresh = false): Promise<ResolvedPermanentApp[]> {
   const reposToFetch: string[] = [];
   if (PUBLIC_APK_GITHUB_REPO) {
     if (!isGitHubStorageActive() || PUBLIC_APK_GITHUB_REPO.toLowerCase() !== GITHUB_REPO.toLowerCase()) {
@@ -676,13 +703,15 @@ async function fetchPublicMirrorApps(): Promise<ResolvedPermanentApp[]> {
   }
   if (reposToFetch.length === 0) return [];
 
-  const lists = await Promise.all(reposToFetch.map((repo) => fetchPublicMirrorRepo(repo)));
+  const lists = await Promise.all(
+    reposToFetch.map((repo) => fetchPublicMirrorRepo(repo, forceRefresh))
+  );
   return lists.flat();
 }
 
-async function getAllPermanentEntries(): Promise<ResolvedPermanentApp[]> {
+async function getAllPermanentEntries(forceRefresh = false): Promise<ResolvedPermanentApp[]> {
   const localBuiltIns = loadPermanentCatalogApps();
-  const mirrorApps = await fetchPublicMirrorApps();
+  const mirrorApps = await fetchPublicMirrorApps(forceRefresh);
   const seen = new Set(localBuiltIns.map((e) => e.dto.id));
   const combined = [...localBuiltIns];
   for (const item of mirrorApps) {
@@ -692,6 +721,133 @@ async function getAllPermanentEntries(): Promise<ResolvedPermanentApp[]> {
     }
   }
   return combined;
+}
+
+interface FirestoreRestValue {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+  bytesValue?: string;
+}
+
+interface FirestoreRestDoc {
+  name: string;
+  fields?: Record<string, FirestoreRestValue>;
+}
+
+interface ResolvedFirestoreApp {
+  dto: PublicApkDto;
+  storageKind: 'external_link' | 'firestore_chunks';
+  externalUrl?: string;
+  chunkCount: number;
+}
+
+function mapFirestoreRestDoc(docObj: FirestoreRestDoc): ResolvedFirestoreApp | null {
+  const f = docObj.fields;
+  if (!f || f.status?.stringValue !== 'published') return null;
+
+  const docId = f.id?.stringValue || path.basename(docObj.name);
+  if (!docId || !/^[a-zA-Z0-9_-]+$/.test(docId)) return null;
+
+  const storageKind =
+    f.storageKind?.stringValue === 'firestore_chunks' ? 'firestore_chunks' : 'external_link';
+  const chunkCount = Number(f.chunkCount?.integerValue ?? f.chunkCount?.doubleValue ?? 0);
+  const rawUrl = f.externalUrl?.stringValue || '';
+  const verifiedUrl = storageKind === 'external_link' ? parseAllowedExternalApkUrl(rawUrl) : null;
+
+  if (storageKind === 'external_link' && !verifiedUrl) return null;
+  if (storageKind === 'firestore_chunks' && (!Number.isFinite(chunkCount) || chunkCount <= 0)) {
+    return null;
+  }
+
+  const sizeBytes = Number(f.sizeBytes?.integerValue ?? f.sizeBytes?.doubleValue ?? 0);
+  const baseCount = Number(f.downloadCount?.integerValue ?? f.downloadCount?.doubleValue ?? 0);
+  const publishedAt = f.publishedAt?.timestampValue || new Date().toISOString();
+
+  return {
+    dto: {
+      id: docId,
+      appName: (f.appName?.stringValue || 'ዋግ ስዩም አፕሊኬሽን').slice(0, 100),
+      version: (f.version?.stringValue || '1.0').slice(0, 32),
+      description: (f.description?.stringValue || '').slice(0, 400),
+      originalFilename: sanitizeFilename(
+        f.originalFilename?.stringValue || verifiedUrl?.inferredFilename || 'wag-siyum-app.apk'
+      ),
+      sizeBytes: Number.isFinite(sizeBytes) && sizeBytes > 0 ? sizeBytes : 0,
+      publishedAt,
+      downloadCount:
+        (Number.isFinite(baseCount) ? baseCount : 0) + (permanentDownloadCounts.get(docId) || 0),
+      isPermanent: true,
+    },
+    storageKind,
+    externalUrl: verifiedUrl?.url,
+    chunkCount: Math.max(0, Math.floor(chunkCount)),
+  };
+}
+
+async function fetchPublishedFirestoreAppsList(): Promise<PublicApkDto[]> {
+  if (!FIREBASE_PUBLIC_CONFIG) return [];
+  try {
+    const { projectId, databaseId } = FIREBASE_PUBLIC_CONFIG;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'apps' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+        },
+      }),
+    });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as { document?: FirestoreRestDoc }[];
+    const mapped: PublicApkDto[] = [];
+    for (const row of rows) {
+      if (!row.document) continue;
+      const entry = mapFirestoreRestDoc(row.document);
+      if (entry) mapped.push(entry.dto);
+    }
+    return mapped;
+  } catch (err) {
+    console.warn('Firestore REST list warning:', err);
+    return [];
+  }
+}
+
+async function fetchPublishedFirestoreAppById(id: string): Promise<ResolvedFirestoreApp | null> {
+  if (!FIREBASE_PUBLIC_CONFIG || !/^[a-zA-Z0-9_-]+$/.test(id)) return null;
+  try {
+    const { projectId, databaseId } = FIREBASE_PUBLIC_CONFIG;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/apps/${encodeURIComponent(id)}`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const docObj = (await res.json()) as FirestoreRestDoc;
+    return mapFirestoreRestDoc(docObj);
+  } catch (err) {
+    console.warn('Firestore REST get warning:', err);
+    return null;
+  }
+}
+
+async function fetchFirestoreChunkBuffer(appId: string, chunkIndex: number): Promise<Buffer | null> {
+  if (!FIREBASE_PUBLIC_CONFIG) return null;
+  const { projectId, databaseId } = FIREBASE_PUBLIC_CONFIG;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/apps/${encodeURIComponent(appId)}/chunks/${chunkIndex}`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const docObj = (await res.json()) as FirestoreRestDoc;
+  const b64 = docObj.fields?.payload?.bytesValue;
+  if (typeof b64 !== 'string' || !b64) return null;
+  return Buffer.from(b64, 'base64');
 }
 
 // --- GitHub Releases permanent storage helpers ---
@@ -869,10 +1025,18 @@ async function startServer(): Promise<void> {
     );
   });
 
+  // Health check endpoint for uptime monitoring
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  });
+
   // Public API: get published APKs (no login required)
-  app.get('/api/apps', async (_req, res) => {
+  app.get('/api/apps', async (req, res) => {
     try {
-      const permanentEntries = await getAllPermanentEntries();
+      res.setHeader('Cache-Control', 'no-store');
+      const forceRefresh = req.query.refresh === '1';
+      const permanentEntries = await getAllPermanentEntries(forceRefresh);
       const permanentPublic: PublicApkDto[] = permanentEntries.map(
         ({ dto: { status: _status, uploadedAt: _uploadedAt, sourceType: _sourceType, ...pub } }) => pub
       );
@@ -921,7 +1085,20 @@ async function startServer(): Promise<void> {
       }
 
       const seenIds = new Set(permanentPublic.map((a) => a.id));
-      const merged = [...permanentPublic, ...dynamicPublic.filter((a) => !seenIds.has(a.id))];
+      const firestorePublic = await fetchPublishedFirestoreAppsList();
+      const merged: PublicApkDto[] = [...permanentPublic];
+      for (const fsItem of firestorePublic) {
+        if (!seenIds.has(fsItem.id)) {
+          seenIds.add(fsItem.id);
+          merged.push(fsItem);
+        }
+      }
+      for (const dynItem of dynamicPublic) {
+        if (!seenIds.has(dynItem.id)) {
+          seenIds.add(dynItem.id);
+          merged.push(dynItem);
+        }
+      }
       res.json({ apps: merged });
     } catch (err) {
       console.error('Failed to fetch public apps:', err);
@@ -931,10 +1108,15 @@ async function startServer(): Promise<void> {
 
   // Public API: download a published APK file
   app.get('/api/apps/:id/download', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const { id } = req.params;
 
-    const permanentEntries = await getAllPermanentEntries();
-    const permanentMatch = permanentEntries.find((entry) => entry.dto.id === id);
+    let permanentEntries = await getAllPermanentEntries(false);
+    let permanentMatch = permanentEntries.find((entry) => entry.dto.id === id);
+    if (!permanentMatch && id.startsWith('mirror-')) {
+      permanentEntries = await getAllPermanentEntries(true);
+      permanentMatch = permanentEntries.find((entry) => entry.dto.id === id);
+    }
     if (permanentMatch) {
       if (permanentMatch.localPath) {
         const safePermPath = resolveSafePermanentApkPath(path.basename(permanentMatch.localPath));
@@ -962,6 +1144,77 @@ async function startServer(): Promise<void> {
         }
         recordPermanentDownload(id);
         res.redirect(302, verified.url);
+        return;
+      }
+    }
+
+    const firestoreApp = await fetchPublishedFirestoreAppById(id);
+    if (firestoreApp) {
+      if (firestoreApp.storageKind === 'external_link' && firestoreApp.externalUrl) {
+        const verified = parseAllowedExternalApkUrl(firestoreApp.externalUrl);
+        if (!verified) {
+          res.status(404).json({ error: 'ይህ አፕሊኬሽን አልተገኘም።' });
+          return;
+        }
+        recordPermanentDownload(id);
+        res.redirect(302, verified.url);
+        return;
+      }
+
+      if (firestoreApp.storageKind === 'firestore_chunks' && firestoreApp.chunkCount > 0) {
+        let clientAborted = false;
+        req.on('close', () => {
+          clientAborted = true;
+        });
+
+        const downloadName = sanitizeFilename(firestoreApp.dto.originalFilename);
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${downloadName.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`
+        );
+        if (firestoreApp.dto.sizeBytes > 0) {
+          res.setHeader('Content-Length', String(firestoreApp.dto.sizeBytes));
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+
+        try {
+          const BATCH = 3;
+          for (let start = 0; start < firestoreApp.chunkCount; start += BATCH) {
+            if (clientAborted) return;
+            const indices: number[] = [];
+            for (let i = start; i < Math.min(start + BATCH, firestoreApp.chunkCount); i++) {
+              indices.push(i);
+            }
+            const buffers = await Promise.all(
+              indices.map((chunkIdx) => fetchFirestoreChunkBuffer(id, chunkIdx))
+            );
+            for (const buf of buffers) {
+              if (clientAborted) return;
+              if (!buf) {
+                if (!res.headersSent) {
+                  res.status(502).json({ error: 'የኤፒኬ ፋይሉን ከDatabase ማምጣት አልተቻለም።' });
+                } else {
+                  res.destroy();
+                }
+                return;
+              }
+              const ok = res.write(buf);
+              if (!ok) {
+                await new Promise<void>((resolve) => res.once('drain', resolve));
+              }
+            }
+          }
+          recordPermanentDownload(id);
+          res.end();
+        } catch (err) {
+          console.error('Firestore chunk stream error:', err);
+          if (!res.headersSent) {
+            res.status(502).json({ error: 'የኤፒኬ ፋይሉን ማውረድ አልተቻለም።' });
+          } else {
+            res.destroy();
+          }
+        }
         return;
       }
     }
@@ -1102,7 +1355,8 @@ async function startServer(): Promise<void> {
   // Admin: List all APKs (permanent + staged + published)
   app.get('/api/admin/apps', requireAdmin, async (_req, res) => {
     try {
-      const permanentApps = (await getAllPermanentEntries()).map((entry) => entry.dto);
+      res.setHeader('Cache-Control', 'no-store');
+      const permanentApps = (await getAllPermanentEntries(true)).map((entry) => entry.dto);
 
       let storageReason: 'active' | 'missing_token' | 'invalid_token' | 'auth_rejected' | 'repo_error' =
         !GITHUB_TOKEN
@@ -1516,7 +1770,7 @@ async function startServer(): Promise<void> {
       description?: unknown;
       lockPermanent?: unknown;
     };
-    const lockPermanent = body.lockPermanent === true;
+    const lockPermanent = body.lockPermanent !== false;
 
     if (isGitHubStorageActive() && /^\d+$/.test(id)) {
       try {
