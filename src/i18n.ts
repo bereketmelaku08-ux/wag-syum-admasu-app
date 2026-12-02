@@ -253,7 +253,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       fetchAppsError: 'ዝርዝሩን ማምጣት አልተቻለም።',
       unknownError: 'ያልታወቀ ስህተት ተከስቷል።',
       storageGithubActive: 'ቋሚ ማከማቻ (GitHub Releases) በርቷል — የተጫኑ ፋይሎች Render ቢታደስም አይጠፉም።',
-      storageLocalNotice: 'ጊዜያዊ ማከማቻ ላይ ነው — በRender ላይ ፋይሎች ቋሚ እንዲሆኑ GITHUB_TOKEN ያስገቡ።',
+      storageLocalNotice:
+        'ማስጠንቀቂያ: በቀጥታ እዚህ የሚጫኑ ፋይሎች ሰርቨሩ ሲተኛ ስለሚጠፉ፣ ያለ Token ቋሚ ለማድረግ APKውን github.com/bereketmelaku08-ux/wag-syum-admasu-app/releases/new ላይ ይልቀቁ — ድረ-ገጹ በራሱ 24/7 ያሳየዋል! (ወይም Render Environment ውስጥ GITHUB_TOKEN ያስገቡ)።',
       statusPermanent: 'ቋሚ · አይጠፋም',
       lockBtn: 'ቋሚ አድርግ',
       lockingBtn: 'በመቆለፍ ላይ...',
@@ -267,7 +268,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       savingPermanentLinkBtn: 'በማገናኘት ላይ...',
       permanentLinkSaved: (name) => `«${name}» እንደ ቋሚ አፕሊኬሽን ተገናኝቷል!`,
       permanentLinkLocalTip:
-        'ማሳሰቢያ: Render ቢተኛም እንዳይጠፋ GITHUB_TOKEN ወይም PERMANENT_APK_URL በRender Environment ውስጥ ያስገቡ።',
+        'ማሳሰቢያ: ያለ Token ቋሚ እንዲሆን APKውን ቀጥታ GitHub Releases ላይ ይልቀቁ (ወይም PERMANENT_APK_URL / GITHUB_TOKEN በRender Environment ውስጥ ያስገቡ)።',
       lockOnPublishLabel: 'ከተለቀቀ በኋላ ቋሚ ይሁን (በአድሚን እንዳይጠፋ)',
       storageInvalidToken:
         'የገባው GITHUB_TOKEN ቅርፅ ትክክል አይደለም (በghp_ ወይም github_pat_ መጀመር አለበት) — አሁን ጊዜያዊ ዲስክ ላይ ነው።',
@@ -399,7 +400,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       fetchAppsError: 'Could not load uploaded applications.',
       unknownError: 'An unknown error occurred.',
       storageGithubActive: 'Permanent storage (GitHub Releases) is active — uploaded APKs persist across restarts.',
-      storageLocalNotice: 'Using temporary local disk — add GITHUB_TOKEN on Render for permanent APK storage.',
+      storageLocalNotice:
+        'Warning: Direct uploads here clear when the free server sleeps. For zero-token permanent hosting, publish your .apk on GitHub Releases (github.com/bereketmelaku08-ux/wag-syum-admasu-app/releases/new) and it will auto-sync 24/7 — or add GITHUB_TOKEN in Render Environment.',
       statusPermanent: 'Permanent · Protected',
       lockBtn: 'Lock Permanent',
       lockingBtn: 'Locking...',
@@ -413,7 +415,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       savingPermanentLinkBtn: 'Linking...',
       permanentLinkSaved: (name) => `"${name}" has been linked as a permanent protected app!`,
       permanentLinkLocalTip:
-        'Note: Add GITHUB_TOKEN or PERMANENT_APK_URL in Render Environment Variables so this persists across server restarts.',
+        'Tip: Publish directly to GitHub Releases for zero-token persistence, or set PERMANENT_APK_URL / GITHUB_TOKEN in Render Environment.',
       lockOnPublishLabel: 'Lock as permanent after publishing (prevent deletion)',
       storageInvalidToken:
         'The configured GITHUB_TOKEN format is invalid (must start with ghp_ or github_pat_) — currently using temporary disk.',

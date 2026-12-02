@@ -321,7 +321,17 @@ function parseAllowedExternalApkUrl(
     const fileId = fileMatch?.[1] || (idParam && /^[a-zA-Z0-9_-]+$/.test(idParam) ? idParam : '');
     if (!fileId) return null;
     return {
-      url: `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+      url: `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+      inferredFilename: 'wag-siyum-app.apk',
+    };
+  }
+
+  if (host === 'drive.usercontent.google.com') {
+    const idParam = parsed.searchParams.get('id');
+    const fileId = idParam && /^[a-zA-Z0-9_-]+$/.test(idParam) ? idParam : '';
+    if (!fileId) return null;
+    return {
+      url: `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
       inferredFilename: 'wag-siyum-app.apk',
     };
   }
@@ -375,24 +385,30 @@ async function resolveGitHubReleaseTagInput(rawUrl: string): Promise<{
     return null;
   }
 
-  const match = parsed.pathname.match(/^\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)\/releases\/tag\/([^/?#]+)\/?$/);
-  if (!match) return null;
-  const [, owner, repo, rawTag] = match;
-  const tag = decodeURIComponent(rawTag);
-  if (tag.includes('..') || !/^[a-zA-Z0-9._+\-/]+$/.test(tag)) {
-    return null;
+  const tagMatch = parsed.pathname.match(/^\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)\/releases\/tag\/([^/?#]+)\/?$/);
+  const latestMatch = parsed.pathname.match(/^\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)\/releases\/latest\/?$/);
+  if (!tagMatch && !latestMatch) return null;
+
+  let apiUrl = '';
+  if (tagMatch) {
+    const [, owner, repo, rawTag] = tagMatch;
+    const tag = decodeURIComponent(rawTag);
+    if (tag.includes('..') || !/^[a-zA-Z0-9._+\-/]+$/.test(tag)) {
+      return null;
+    }
+    apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tags/${encodeURIComponent(tag)}`;
+  } else if (latestMatch) {
+    const [, owner, repo] = latestMatch;
+    apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
   }
 
-  const res = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tags/${encodeURIComponent(tag)}`,
-    {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'WagSiyum-APK-Portal',
-      },
-    }
-  );
+  const res = await fetch(apiUrl, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'WagSiyum-APK-Portal',
+    },
+  });
   if (!res.ok) return null;
 
   const release = (await res.json()) as GitHubRelease;
@@ -563,61 +579,105 @@ function loadPermanentCatalogApps(): ResolvedPermanentApp[] {
   return results;
 }
 
-let publicMirrorCache: { fetchedAt: number; items: ResolvedPermanentApp[] } | null = null;
-const PUBLIC_MIRROR_TTL_MS = 2 * 60 * 1000;
+const publicMirrorCache = new Map<
+  string,
+  { fetchedAt: number; etag?: string; items: ResolvedPermanentApp[] }
+>();
+const PUBLIC_MIRROR_TTL_MS = 60 * 1000;
 
-async function fetchPublicMirrorApps(): Promise<ResolvedPermanentApp[]> {
-  if (!PUBLIC_APK_GITHUB_REPO) return [];
-  if (publicMirrorCache && Date.now() - publicMirrorCache.fetchedAt < PUBLIC_MIRROR_TTL_MS) {
-    return publicMirrorCache.items;
+async function fetchPublicMirrorRepo(repoSlug: string): Promise<ResolvedPermanentApp[]> {
+  const cached = publicMirrorCache.get(repoSlug);
+  if (cached && Date.now() - cached.fetchedAt < PUBLIC_MIRROR_TTL_MS) {
+    return cached.items;
   }
 
   try {
-    const res = await fetch(
-      `https://api.github.com/repos/${PUBLIC_APK_GITHUB_REPO}/releases?per_page=20`,
-      {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'WagSiyum-APK-Portal',
-        },
-      }
-    );
-    if (!res.ok) return publicMirrorCache?.items || [];
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'WagSiyum-APK-Portal',
+    };
+    if (cached?.etag) {
+      headers['If-None-Match'] = cached.etag;
+    }
+
+    const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases?per_page=20`, {
+      headers,
+    });
+
+    if (res.status === 304 && cached) {
+      publicMirrorCache.set(repoSlug, { ...cached, fetchedAt: Date.now() });
+      return cached.items;
+    }
+
+    if (!res.ok) {
+      publicMirrorCache.set(repoSlug, {
+        fetchedAt: Date.now(),
+        etag: cached?.etag,
+        items: cached?.items || [],
+      });
+      return cached?.items || [];
+    }
+
     const releases = (await res.json()) as GitHubRelease[];
     const mapped: ResolvedPermanentApp[] = [];
     for (const rel of releases) {
       if (rel.draft) continue;
       const apkAsset = rel.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
-      if (!apkAsset) continue;
-      const verified = parseAllowedExternalApkUrl(apkAsset.browser_download_url);
-      if (!verified) continue;
       const meta = parseReleaseMeta(rel, apkAsset);
+      const rawDownloadUrl = apkAsset?.browser_download_url || meta.externalUrl || '';
+      if (!rawDownloadUrl) continue;
+      const verified = parseAllowedExternalApkUrl(rawDownloadUrl);
+      if (!verified) continue;
       const id = `mirror-${rel.id}`;
       mapped.push({
         externalUrl: verified.url,
         dto: {
           id,
-          appName: meta.appName || rel.name || apkAsset.name.replace(/\.apk$/i, ''),
+          appName: meta.appName || rel.name || (apkAsset ? apkAsset.name.replace(/\.apk$/i, '') : 'ዋግ ስዩም አፕሊኬሽን'),
           version: meta.version || rel.tag_name || '1.0',
           description: meta.description || '',
-          originalFilename: sanitizeFilename(meta.originalFilename || apkAsset.name),
-          sizeBytes: apkAsset.size || 0,
+          originalFilename: sanitizeFilename(
+            meta.originalFilename || (apkAsset ? apkAsset.name : verified.inferredFilename)
+          ),
+          sizeBytes: apkAsset ? apkAsset.size || 0 : meta.sizeBytes || 0,
           status: 'published',
           uploadedAt: rel.created_at,
           publishedAt: rel.published_at || rel.created_at,
-          downloadCount: (apkAsset.download_count || 0) + (permanentDownloadCounts.get(id) || 0),
+          downloadCount:
+            (apkAsset ? apkAsset.download_count || 0 : 0) + (permanentDownloadCounts.get(id) || 0),
           isPermanent: true,
           sourceType: 'permanent',
         },
       });
     }
-    publicMirrorCache = { fetchedAt: Date.now(), items: mapped };
+    const nextEtag = res.headers.get('etag') || undefined;
+    publicMirrorCache.set(repoSlug, { fetchedAt: Date.now(), etag: nextEtag, items: mapped });
     return mapped;
   } catch (err) {
-    console.warn('Public mirror fetch failed:', err);
-    return publicMirrorCache?.items || [];
+    console.warn(`Public mirror fetch failed for ${repoSlug}:`, err);
+    return cached?.items || [];
   }
+}
+
+async function fetchPublicMirrorApps(): Promise<ResolvedPermanentApp[]> {
+  const reposToFetch: string[] = [];
+  if (PUBLIC_APK_GITHUB_REPO) {
+    if (!isGitHubStorageActive() || PUBLIC_APK_GITHUB_REPO.toLowerCase() !== GITHUB_REPO.toLowerCase()) {
+      reposToFetch.push(PUBLIC_APK_GITHUB_REPO);
+    }
+  }
+  if (
+    !isGitHubStorageActive() &&
+    GITHUB_REPO &&
+    !reposToFetch.some((r) => r.toLowerCase() === GITHUB_REPO.toLowerCase())
+  ) {
+    reposToFetch.push(GITHUB_REPO);
+  }
+  if (reposToFetch.length === 0) return [];
+
+  const lists = await Promise.all(reposToFetch.map((repo) => fetchPublicMirrorRepo(repo)));
+  return lists.flat();
 }
 
 async function getAllPermanentEntries(): Promise<ResolvedPermanentApp[]> {

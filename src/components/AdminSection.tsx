@@ -522,21 +522,29 @@ export function AdminSection({
 
       {storageMode && (
         <div
-          className={`mb-6 rounded-xl border px-4 py-3 text-xs font-medium sm:text-sm ${
+          role={storageMode === 'local' ? 'alert' : 'status'}
+          className={`mb-6 flex items-start gap-2.5 rounded-xl border px-4 py-3.5 text-xs font-medium leading-relaxed sm:text-sm ${
             storageMode === 'github'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-amber-300 bg-amber-50 text-amber-950'
           }`}
         >
-          {storageMode === 'github'
-            ? t.admin.storageGithubActive
-            : storageReason === 'invalid_token'
-              ? t.admin.storageInvalidToken
-              : storageReason === 'auth_rejected'
-                ? t.admin.storageAuthRejected(storageRepo || 'GitHub')
-                : storageReason === 'repo_error'
-                  ? t.admin.storageRepoError(storageRepo || 'GitHub')
-                  : t.admin.storageLocalNotice}
+          {storageMode === 'github' ? (
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+          ) : (
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          )}
+          <span>
+            {storageMode === 'github'
+              ? t.admin.storageGithubActive
+              : storageReason === 'invalid_token'
+                ? t.admin.storageInvalidToken
+                : storageReason === 'auth_rejected'
+                  ? t.admin.storageAuthRejected(storageRepo || 'GitHub')
+                  : storageReason === 'repo_error'
+                    ? t.admin.storageRepoError(storageRepo || 'GitHub')
+                    : t.admin.storageLocalNotice}
+          </span>
         </div>
       )}
 
