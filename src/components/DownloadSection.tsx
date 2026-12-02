@@ -107,14 +107,22 @@ export function DownloadSection({
                     </h2>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 sm:text-sm">
                       <span className="font-mono tabular-nums">v{app.version}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">{formatBytes(app.sizeBytes)}</span>
+                      {app.sizeBytes > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">{formatBytes(app.sizeBytes)}</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="truncate max-w-[220px] font-mono">{app.originalFilename}</span>
                       <span aria-hidden="true">·</span>
                       <span>{formatDateShort(app.publishedAt)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">{t.download.downloadsCount(app.downloadCount)}</span>
+                      {app.downloadCount > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">{t.download.downloadsCount(app.downloadCount)}</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>

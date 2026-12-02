@@ -7,13 +7,14 @@ import {
   Eye,
   EyeOff,
   FileArchive,
+  Link2,
   Lock,
   LogOut,
   Rocket,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AdminApk, StorageMode } from '../types';
+import type { AdminApk, StorageMode, StorageReason } from '../types';
 import type { Translations } from '../i18n';
 import { formatBytes, formatDateShort } from '../utils/format';
 
@@ -46,6 +47,8 @@ export function AdminSection({
   // Admin workspace state
   const [apps, setApps] = useState<AdminApk[]>([]);
   const [storageMode, setStorageMode] = useState<StorageMode | null>(null);
+  const [storageReason, setStorageReason] = useState<StorageReason | null>(null);
+  const [storageRepo, setStorageRepo] = useState<string>('');
   const [loadingApps, setLoadingApps] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -60,8 +63,16 @@ export function AdminSection({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadedBytes, setUploadedBytes] = useState(0);
   const [readyToPublishApp, setReadyToPublishApp] = useState<AdminApk | null>(null);
+  const [lockOnPublish, setLockOnPublish] = useState(true);
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Permanent external link form state (for GitHub Releases / Drive without touching friend's repo)
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkAppName, setLinkAppName] = useState('');
+  const [linkVersion, setLinkVersion] = useState('1.0');
+  const [linkDesc, setLinkDesc] = useState('');
+  const [savingLink, setSavingLink] = useState(false);
 
   const fetchAdminApps = useCallback(async () => {
     if (!authToken) return;
@@ -80,6 +91,8 @@ export function AdminSection({
       const data = (await res.json()) as {
         apps?: AdminApk[];
         storageMode?: StorageMode;
+        storageReason?: StorageReason;
+        storageRepo?: string;
         error?: string;
       };
       if (!res.ok) {
@@ -88,6 +101,12 @@ export function AdminSection({
       setApps(data.apps || []);
       if (data.storageMode) {
         setStorageMode(data.storageMode);
+      }
+      if (data.storageReason) {
+        setStorageReason(data.storageReason);
+      }
+      if (data.storageRepo) {
+        setStorageRepo(data.storageRepo);
       }
     } catch (err) {
       setWorkspaceError(err instanceof Error ? err.message : t.admin.unknownError);
@@ -209,7 +228,7 @@ export function AdminSection({
     xhr.send(formData);
   };
 
-  const handlePublishApp = async (id: string) => {
+  const handlePublishApp = async (id: string, shouldLock = false) => {
     if (!authToken) return;
     setPublishingId(id);
     setWorkspaceError(null);
@@ -221,7 +240,7 @@ export function AdminSection({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ lockPermanent: shouldLock }),
       });
       if (res.status === 401) {
         onLogout();
@@ -297,6 +316,83 @@ export function AdminSection({
       setWorkspaceError(err instanceof Error ? err.message : t.admin.unknownError);
     } finally {
       setPublishingId(null);
+    }
+  };
+
+  const handleLockApp = async (id: string) => {
+    if (!authToken) return;
+    setPublishingId(id);
+    setWorkspaceError(null);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`/api/admin/apps/${encodeURIComponent(id)}/lock`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.status === 401) {
+        onLogout();
+        return;
+      }
+      const data = (await res.json()) as { app?: AdminApk; error?: string };
+      if (!res.ok || !data.app) {
+        throw new Error(data.error || t.admin.unknownError);
+      }
+      setStatusMessage(t.admin.lockedSuccess(data.app.appName));
+      await fetchAdminApps();
+      onPublicDataChanged();
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : t.admin.unknownError);
+    } finally {
+      setPublishingId(null);
+    }
+  };
+
+  const handlePermanentLinkSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!authToken || savingLink) return;
+    setWorkspaceError(null);
+    setStatusMessage(null);
+    setSavingLink(true);
+    try {
+      const res = await fetch('/api/admin/permanent-link', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          apkUrl: linkUrl.trim(),
+          appName: linkAppName.trim(),
+          version: linkVersion.trim() || '1.0',
+          description: linkDesc.trim(),
+        }),
+      });
+      if (res.status === 401) {
+        onLogout();
+        return;
+      }
+      const data = (await res.json()) as {
+        app?: AdminApk;
+        persistedIn?: 'github' | 'local';
+        error?: string;
+      };
+      if (!res.ok || !data.app) {
+        throw new Error(data.error || t.admin.unknownError);
+      }
+      setLinkUrl('');
+      setLinkAppName('');
+      setLinkVersion('1.0');
+      setLinkDesc('');
+      const baseMsg = t.admin.permanentLinkSaved(data.app.appName);
+      setStatusMessage(
+        data.persistedIn === 'local' ? `${baseMsg} ${t.admin.permanentLinkLocalTip}` : baseMsg
+      );
+      await fetchAdminApps();
+      onPublicDataChanged();
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : t.admin.unknownError);
+    } finally {
+      setSavingLink(false);
     }
   };
 
@@ -432,7 +528,15 @@ export function AdminSection({
               : 'border-amber-200 bg-amber-50 text-amber-900'
           }`}
         >
-          {storageMode === 'github' ? t.admin.storageGithubActive : t.admin.storageLocalNotice}
+          {storageMode === 'github'
+            ? t.admin.storageGithubActive
+            : storageReason === 'invalid_token'
+              ? t.admin.storageInvalidToken
+              : storageReason === 'auth_rejected'
+                ? t.admin.storageAuthRejected(storageRepo || 'GitHub')
+                : storageReason === 'repo_error'
+                  ? t.admin.storageRepoError(storageRepo || 'GitHub')
+                  : t.admin.storageLocalNotice}
         </div>
       )}
 
@@ -643,13 +747,22 @@ export function AdminSection({
                 <p className="text-sm text-slate-700">
                   {t.admin.publishPrompt}
                 </p>
+                <label className="mt-2 inline-flex min-h-[36px] cursor-pointer items-center gap-2 text-xs font-medium text-slate-800 sm:text-sm">
+                  <input
+                    type="checkbox"
+                    checked={lockOnPublish}
+                    onChange={(e) => setLockOnPublish(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700"
+                  />
+                  <span>{t.admin.lockOnPublishLabel}</span>
+                </label>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 shrink-0">
                 <button
                   type="button"
                   disabled={publishingId === readyToPublishApp.id}
-                  onClick={() => handlePublishApp(readyToPublishApp.id)}
+                  onClick={() => handlePublishApp(readyToPublishApp.id, lockOnPublish)}
                   className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-7 py-3 text-sm font-bold text-white whitespace-nowrap transition-colors hover:bg-emerald-800 active:scale-[0.98] disabled:opacity-60"
                 >
                   <Rocket className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -671,6 +784,88 @@ export function AdminSection({
             </div>
           </div>
         )}
+      </div>
+
+      {/* Permanent Link Panel (Safe Read-Only GitHub Release / Drive Link) */}
+      <div className="mb-10 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="mb-5">
+          <h2 className="text-lg font-bold text-slate-900 sm:text-xl">
+            {t.admin.permanentLinkTitle}
+          </h2>
+          <p className="mt-1.5 text-sm text-slate-600">
+            {t.admin.permanentLinkDesc}
+          </p>
+        </div>
+
+        <form onSubmit={handlePermanentLinkSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="permanent-apk-url" className="mb-1.5 block text-sm font-medium text-slate-800">
+              {t.admin.apkUrlLabel}
+            </label>
+            <input
+              id="permanent-apk-url"
+              type="url"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              placeholder={t.admin.apkUrlPlaceholder}
+              required
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20"
+            />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="permanent-app-name" className="mb-1.5 block text-sm font-medium text-slate-800">
+                {t.admin.appNameLabel}
+              </label>
+              <input
+                id="permanent-app-name"
+                type="text"
+                value={linkAppName}
+                onChange={(e) => setLinkAppName(e.target.value)}
+                placeholder={t.admin.defaultAppName}
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20"
+              />
+            </div>
+            <div>
+              <label htmlFor="permanent-version" className="mb-1.5 block text-sm font-medium text-slate-800">
+                {t.admin.versionLabel}
+              </label>
+              <input
+                id="permanent-version"
+                type="text"
+                value={linkVersion}
+                onChange={(e) => setLinkVersion(e.target.value)}
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="permanent-desc" className="mb-1.5 block text-sm font-medium text-slate-800">
+              {t.admin.descLabel}
+            </label>
+            <input
+              id="permanent-desc"
+              type="text"
+              value={linkDesc}
+              onChange={(e) => setLinkDesc(e.target.value)}
+              placeholder={t.admin.descPlaceholder}
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20"
+            />
+          </div>
+
+          <div className="pt-1">
+            <button
+              type="submit"
+              disabled={savingLink}
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-6 py-3 text-sm font-semibold text-white whitespace-nowrap transition-colors hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-800 focus-visible:ring-offset-2"
+            >
+              <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{savingLink ? t.admin.savingPermanentLinkBtn : t.admin.savePermanentLinkBtn}</span>
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Uploaded & Published APKs List */}
@@ -697,22 +892,31 @@ export function AdminSection({
                   <div className="flex flex-wrap items-center gap-2.5">
                     <h3 className="text-base font-bold text-slate-900">{app.appName}</h3>
                     <span className="text-slate-300" aria-hidden="true">·</span>
-                    {app.status === 'published' ? (
+                    {app.isPermanent ? (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t.admin.statusPermanent}</span>
+                      </span>
+                    ) : app.status === 'published' ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>{t.admin.statusPublished}</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700">
-                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>{t.admin.statusStaged}</span>
                       </span>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
                     <span className="font-mono tabular-nums">v{app.version}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">{formatBytes(app.sizeBytes)}</span>
+                    {app.sizeBytes > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">{formatBytes(app.sizeBytes)}</span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="font-mono">{app.originalFilename}</span>
                     <span aria-hidden="true">·</span>
@@ -723,55 +927,75 @@ export function AdminSection({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  {app.status === 'staged' ? (
-                    <button
-                      type="button"
-                      disabled={publishingId === app.id}
-                      onClick={() => handlePublishApp(app.id)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-emerald-800 disabled:opacity-60"
-                    >
-                      <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t.admin.publishBtn}</span>
-                    </button>
+                  {app.isPermanent ? (
+                    <span className="inline-flex min-h-[44px] items-center gap-1.5 px-2 text-xs font-semibold text-emerald-800 whitespace-nowrap">
+                      <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t.admin.statusPermanent}</span>
+                    </span>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={publishingId === app.id}
-                      onClick={() => handleUnpublishApp(app.id)}
-                      className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50 disabled:opacity-60"
-                    >
-                      {t.admin.unpublishBtn}
-                    </button>
-                  )}
+                    <>
+                      {app.status === 'staged' ? (
+                        <button
+                          type="button"
+                          disabled={publishingId === app.id}
+                          onClick={() => handlePublishApp(app.id)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-emerald-800 disabled:opacity-60"
+                        >
+                          <Rocket className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{t.admin.publishBtn}</span>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={publishingId === app.id}
+                            onClick={() => handleLockApp(app.id)}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 whitespace-nowrap hover:bg-emerald-100 disabled:opacity-60"
+                          >
+                            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{publishingId === app.id ? t.admin.lockingBtn : t.admin.lockBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={publishingId === app.id}
+                            onClick={() => handleUnpublishApp(app.id)}
+                            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50 disabled:opacity-60"
+                          >
+                            {t.admin.unpublishBtn}
+                          </button>
+                        </>
+                      )}
 
-                  {confirmDeleteId === app.id ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={publishingId === app.id}
-                        onClick={() => handleDeleteApp(app.id)}
-                        className="inline-flex min-h-[44px] items-center rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-red-700 disabled:opacity-60"
-                      >
-                        {t.admin.confirmDeleteYes}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50"
-                      >
-                        {t.admin.confirmDeleteNo}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(app.id)}
-                      aria-label={`${app.appName} ${t.admin.deleteBtn}`}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-red-700 whitespace-nowrap hover:border-red-200 hover:bg-red-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t.admin.deleteBtn}</span>
-                    </button>
+                      {confirmDeleteId === app.id ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={publishingId === app.id}
+                            onClick={() => handleDeleteApp(app.id)}
+                            className="inline-flex min-h-[44px] items-center rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-red-700 disabled:opacity-60"
+                          >
+                            {t.admin.confirmDeleteYes}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50"
+                          >
+                            {t.admin.confirmDeleteNo}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(app.id)}
+                          aria-label={`${app.appName} ${t.admin.deleteBtn}`}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-red-700 whitespace-nowrap hover:border-red-200 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{t.admin.deleteBtn}</span>
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

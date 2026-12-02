@@ -3,12 +3,15 @@ import type { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import dotenv from 'dotenv';
 
 dotenv.config();
+
+type ApkSourceType = 'permanent' | 'github' | 'local';
 
 interface ApkRecord {
   id: string;
@@ -22,6 +25,8 @@ interface ApkRecord {
   uploadedAt: string;
   publishedAt: string | null;
   downloadCount: number;
+  locked?: boolean;
+  externalUrl?: string;
 }
 
 interface PublicApkDto {
@@ -33,11 +38,13 @@ interface PublicApkDto {
   sizeBytes: number;
   publishedAt: string | null;
   downloadCount: number;
+  isPermanent?: boolean;
 }
 
 interface AdminApkDto extends PublicApkDto {
   status: 'staged' | 'published';
   uploadedAt: string;
+  sourceType?: ApkSourceType;
 }
 
 interface SessionPayload {
@@ -70,11 +77,34 @@ interface ParsedReleaseMeta {
   version?: string;
   description?: string;
   originalFilename?: string;
+  locked?: boolean;
+  externalUrl?: string;
+  sizeBytes?: number;
+}
+
+interface PermanentManifestEntry {
+  id?: string;
+  appName?: string;
+  version?: string;
+  description?: string;
+  filename?: string;
+  externalUrl?: string;
+  originalFilename?: string;
+  sizeBytes?: number;
+  publishedAt?: string;
+}
+
+interface ResolvedPermanentApp {
+  dto: AdminApkDto;
+  localPath?: string;
+  externalUrl?: string;
 }
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const APK_DIR = path.resolve(DATA_DIR, 'apks');
+const PERMANENT_APK_DIR = path.resolve(process.cwd(), 'permanent-apks');
+const PERMANENT_MANIFEST_FILE = path.resolve(process.cwd(), 'permanent-apps.json');
 const TMP_UPLOAD_DIR = path.resolve(os.tmpdir(), 'wagsiyum-apk-uploads');
 const METADATA_FILE = path.resolve(DATA_DIR, 'apps.json');
 
@@ -85,12 +115,19 @@ if (!fs.existsSync(METADATA_FILE)) {
 }
 
 const DEFAULT_GITHUB_REPO = 'bereketmelaku08-ux/wag-syum-admasu-app';
-const RAW_GITHUB_REPO = (process.env.GITHUB_REPO || DEFAULT_GITHUB_REPO)
+const RENDER_GIT_REPO = (process.env.RENDER_GIT_REPO_SLUG || '').trim();
+const RAW_GITHUB_REPO = (process.env.GITHUB_REPO || RENDER_GIT_REPO || DEFAULT_GITHUB_REPO)
   .trim()
   .replace(/^['"]|['"]$/g, '');
 const GITHUB_REPO = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(RAW_GITHUB_REPO)
   ? RAW_GITHUB_REPO
   : DEFAULT_GITHUB_REPO;
+const RAW_PUBLIC_MIRROR_REPO = (process.env.PUBLIC_APK_GITHUB_REPO || '')
+  .trim()
+  .replace(/^['"]|['"]$/g, '');
+const PUBLIC_APK_GITHUB_REPO = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(RAW_PUBLIC_MIRROR_REPO)
+  ? RAW_PUBLIC_MIRROR_REPO
+  : '';
 const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || '')
   .trim()
   .replace(/^['"]|['"]$/g, '');
@@ -232,6 +269,371 @@ function safeUnlink(filePath: string): void {
   }
 }
 
+function resolveSafePermanentApkPath(filename: string): string | null {
+  const safeBase = path.basename(filename);
+  if (!safeBase || !safeBase.toLowerCase().endsWith('.apk')) return null;
+  const resolved = path.resolve(PERMANENT_APK_DIR, safeBase);
+  if (!resolved.startsWith(PERMANENT_APK_DIR + path.sep)) return null;
+  return resolved;
+}
+
+const ALLOWED_EXTERNAL_APK_HOSTS = new Set([
+  'github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'drive.google.com',
+  'drive.usercontent.google.com',
+  'dl.dropboxusercontent.com',
+  'www.dropbox.com',
+]);
+
+function parseAllowedExternalApkUrl(
+  rawUrl: string
+): { url: string; inferredFilename: string } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    net.isIP(host) !== 0 ||
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    !ALLOWED_EXTERNAL_APK_HOSTS.has(host)
+  ) {
+    return null;
+  }
+
+  if (host === 'drive.google.com') {
+    const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+    const idParam = parsed.searchParams.get('id');
+    const fileId = fileMatch?.[1] || (idParam && /^[a-zA-Z0-9_-]+$/.test(idParam) ? idParam : '');
+    if (!fileId) return null;
+    return {
+      url: `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+      inferredFilename: 'wag-siyum-app.apk',
+    };
+  }
+
+  if (host === 'www.dropbox.com') {
+    parsed.searchParams.set('dl', '1');
+    const baseName = path.basename(parsed.pathname);
+    return {
+      url: parsed.toString(),
+      inferredFilename: sanitizeFilename(baseName || 'wag-siyum-app.apk'),
+    };
+  }
+
+  if (host === 'github.com') {
+    const isReleaseAsset = /^\/[^/]+\/[^/]+\/releases\/download\/.+/i.test(parsed.pathname);
+    const isRawApk = /^\/[^/]+\/[^/]+\/(?:raw|blob)\/.+\.apk$/i.test(parsed.pathname);
+    if (!isReleaseAsset && !isRawApk) {
+      return null;
+    }
+    if (isRawApk) {
+      parsed.pathname = parsed.pathname.replace(/^(\/[^/]+\/[^/]+\/)blob(\/)/i, '$1raw$2');
+    }
+  }
+
+  if (host === 'raw.githubusercontent.com' && !parsed.pathname.toLowerCase().endsWith('.apk')) {
+    return null;
+  }
+
+  const lastSegment = decodeURIComponent(path.basename(parsed.pathname) || 'wag-siyum-app.apk');
+  return {
+    url: parsed.toString(),
+    inferredFilename: sanitizeFilename(lastSegment),
+  };
+}
+
+async function resolveGitHubReleaseTagInput(rawUrl: string): Promise<{
+  externalUrl: string;
+  originalFilename: string;
+  sizeBytes: number;
+  appName?: string;
+  version?: string;
+  description?: string;
+} | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') {
+    return null;
+  }
+
+  const match = parsed.pathname.match(/^\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)\/releases\/tag\/([^/?#]+)\/?$/);
+  if (!match) return null;
+  const [, owner, repo, rawTag] = match;
+  const tag = decodeURIComponent(rawTag);
+  if (tag.includes('..') || !/^[a-zA-Z0-9._+\-/]+$/.test(tag)) {
+    return null;
+  }
+
+  const res = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tags/${encodeURIComponent(tag)}`,
+    {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'WagSiyum-APK-Portal',
+      },
+    }
+  );
+  if (!res.ok) return null;
+
+  const release = (await res.json()) as GitHubRelease;
+  const apkAsset = release.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
+  if (!apkAsset) return null;
+  const verified = parseAllowedExternalApkUrl(apkAsset.browser_download_url);
+  if (!verified) return null;
+
+  return {
+    externalUrl: verified.url,
+    originalFilename: sanitizeFilename(apkAsset.name),
+    sizeBytes: apkAsset.size || 0,
+    appName: release.name || undefined,
+    version: release.tag_name || undefined,
+    description: release.body ? release.body.replace(/<!--[\s\S]*?-->/g, '').trim() : undefined,
+  };
+}
+
+const permanentDownloadCounts = new Map<string, number>();
+
+function recordPermanentDownload(id: string): void {
+  permanentDownloadCounts.set(id, (permanentDownloadCounts.get(id) || 0) + 1);
+}
+
+function loadPermanentCatalogApps(): ResolvedPermanentApp[] {
+  const results: ResolvedPermanentApp[] = [];
+  const coveredFilenames = new Set<string>();
+  const seenIds = new Set<string>();
+
+  if (fs.existsSync(PERMANENT_MANIFEST_FILE)) {
+    try {
+      const raw = fs.readFileSync(PERMANENT_MANIFEST_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (let idx = 0; idx < parsed.length; idx++) {
+          const item = parsed[idx] as PermanentManifestEntry;
+          const id =
+            typeof item.id === 'string' && /^[a-zA-Z0-9_-]+$/.test(item.id)
+              ? item.id
+              : `perm-manifest-${idx + 1}`;
+          if (seenIds.has(id)) continue;
+
+          if (typeof item.filename === 'string' && item.filename.trim().length > 0) {
+            const safePath = resolveSafePermanentApkPath(item.filename.trim());
+            if (!safePath || !fs.existsSync(safePath)) continue;
+            const stat = fs.statSync(safePath);
+            const baseFile = path.basename(safePath);
+            coveredFilenames.add(baseFile);
+            seenIds.add(id);
+            const fallbackName = baseFile.replace(/\.apk$/i, '').replace(/[_-]+/g, ' ').trim();
+            const publishedAt = item.publishedAt || stat.mtime.toISOString();
+            results.push({
+              localPath: safePath,
+              dto: {
+                id,
+                appName: (item.appName || fallbackName || 'ዋግ ስዩም አፕሊኬሽን').slice(0, 100),
+                version: (item.version || '1.0').slice(0, 32),
+                description: (item.description || '').slice(0, 400),
+                originalFilename: sanitizeFilename(item.originalFilename || baseFile),
+                sizeBytes: stat.size,
+                status: 'published',
+                uploadedAt: publishedAt,
+                publishedAt,
+                downloadCount: permanentDownloadCounts.get(id) || 0,
+                isPermanent: true,
+                sourceType: 'permanent',
+              },
+            });
+          } else if (typeof item.externalUrl === 'string' && item.externalUrl.trim().length > 0) {
+            const verified = parseAllowedExternalApkUrl(item.externalUrl);
+            if (!verified) continue;
+            seenIds.add(id);
+            const originalFilename = sanitizeFilename(item.originalFilename || verified.inferredFilename);
+            const fallbackName = originalFilename.replace(/\.apk$/i, '').replace(/[_-]+/g, ' ').trim();
+            const publishedAt = item.publishedAt || new Date().toISOString();
+            results.push({
+              externalUrl: verified.url,
+              dto: {
+                id,
+                appName: (item.appName || fallbackName || 'ዋግ ስዩም አፕሊኬሽን').slice(0, 100),
+                version: (item.version || '1.0').slice(0, 32),
+                description: (item.description || '').slice(0, 400),
+                originalFilename,
+                sizeBytes: typeof item.sizeBytes === 'number' && item.sizeBytes > 0 ? item.sizeBytes : 0,
+                status: 'published',
+                uploadedAt: publishedAt,
+                publishedAt,
+                downloadCount: permanentDownloadCounts.get(id) || 0,
+                isPermanent: true,
+                sourceType: 'permanent',
+              },
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to parse permanent-apps.json:', err);
+    }
+  }
+
+  if (fs.existsSync(PERMANENT_APK_DIR)) {
+    try {
+      const files = fs.readdirSync(PERMANENT_APK_DIR);
+      for (const file of files) {
+        if (!file.toLowerCase().endsWith('.apk') || coveredFilenames.has(file)) continue;
+        const safePath = resolveSafePermanentApkPath(file);
+        if (!safePath || !fs.existsSync(safePath)) continue;
+        const stat = fs.statSync(safePath);
+        if (!stat.isFile()) continue;
+        const hash = crypto.createHash('sha256').update(file).digest('hex').slice(0, 10);
+        const id = `perm-file-${hash}`;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const fallbackName = file.replace(/\.apk$/i, '').replace(/[_-]+/g, ' ').trim();
+        const publishedAt = stat.mtime.toISOString();
+        results.push({
+          localPath: safePath,
+          dto: {
+            id,
+            appName: fallbackName || 'ዋግ ስዩም አፕሊኬሽን',
+            version: '1.0',
+            description: '',
+            originalFilename: sanitizeFilename(file),
+            sizeBytes: stat.size,
+            status: 'published',
+            uploadedAt: publishedAt,
+            publishedAt,
+            downloadCount: permanentDownloadCounts.get(id) || 0,
+            isPermanent: true,
+            sourceType: 'permanent',
+          },
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to scan permanent-apks directory:', err);
+    }
+  }
+
+  const envUrl = (process.env.PERMANENT_APK_URL || '').trim();
+  if (envUrl) {
+    const verified = parseAllowedExternalApkUrl(envUrl);
+    if (verified && !seenIds.has('perm-env-app')) {
+      const originalFilename = sanitizeFilename(verified.inferredFilename);
+      const fallbackName = originalFilename.replace(/\.apk$/i, '').replace(/[_-]+/g, ' ').trim();
+      const nowIso = new Date().toISOString();
+      results.push({
+        externalUrl: verified.url,
+        dto: {
+          id: 'perm-env-app',
+          appName: (process.env.PERMANENT_APP_NAME || fallbackName || 'ዋግ ስዩም አድማሱ ወሰን አፕሊኬሽን')
+            .trim()
+            .slice(0, 100),
+          version: (process.env.PERMANENT_APP_VERSION || '1.0').trim().slice(0, 32),
+          description: (process.env.PERMANENT_APP_DESC || '').trim().slice(0, 400),
+          originalFilename,
+          sizeBytes: 0,
+          status: 'published',
+          uploadedAt: nowIso,
+          publishedAt: nowIso,
+          downloadCount: permanentDownloadCounts.get('perm-env-app') || 0,
+          isPermanent: true,
+          sourceType: 'permanent',
+        },
+      });
+    }
+  }
+
+  return results;
+}
+
+let publicMirrorCache: { fetchedAt: number; items: ResolvedPermanentApp[] } | null = null;
+const PUBLIC_MIRROR_TTL_MS = 2 * 60 * 1000;
+
+async function fetchPublicMirrorApps(): Promise<ResolvedPermanentApp[]> {
+  if (!PUBLIC_APK_GITHUB_REPO) return [];
+  if (publicMirrorCache && Date.now() - publicMirrorCache.fetchedAt < PUBLIC_MIRROR_TTL_MS) {
+    return publicMirrorCache.items;
+  }
+
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${PUBLIC_APK_GITHUB_REPO}/releases?per_page=20`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'WagSiyum-APK-Portal',
+        },
+      }
+    );
+    if (!res.ok) return publicMirrorCache?.items || [];
+    const releases = (await res.json()) as GitHubRelease[];
+    const mapped: ResolvedPermanentApp[] = [];
+    for (const rel of releases) {
+      if (rel.draft) continue;
+      const apkAsset = rel.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
+      if (!apkAsset) continue;
+      const verified = parseAllowedExternalApkUrl(apkAsset.browser_download_url);
+      if (!verified) continue;
+      const meta = parseReleaseMeta(rel, apkAsset);
+      const id = `mirror-${rel.id}`;
+      mapped.push({
+        externalUrl: verified.url,
+        dto: {
+          id,
+          appName: meta.appName || rel.name || apkAsset.name.replace(/\.apk$/i, ''),
+          version: meta.version || rel.tag_name || '1.0',
+          description: meta.description || '',
+          originalFilename: sanitizeFilename(meta.originalFilename || apkAsset.name),
+          sizeBytes: apkAsset.size || 0,
+          status: 'published',
+          uploadedAt: rel.created_at,
+          publishedAt: rel.published_at || rel.created_at,
+          downloadCount: (apkAsset.download_count || 0) + (permanentDownloadCounts.get(id) || 0),
+          isPermanent: true,
+          sourceType: 'permanent',
+        },
+      });
+    }
+    publicMirrorCache = { fetchedAt: Date.now(), items: mapped };
+    return mapped;
+  } catch (err) {
+    console.warn('Public mirror fetch failed:', err);
+    return publicMirrorCache?.items || [];
+  }
+}
+
+async function getAllPermanentEntries(): Promise<ResolvedPermanentApp[]> {
+  const localBuiltIns = loadPermanentCatalogApps();
+  const mirrorApps = await fetchPublicMirrorApps();
+  const seen = new Set(localBuiltIns.map((e) => e.dto.id));
+  const combined = [...localBuiltIns];
+  for (const item of mirrorApps) {
+    if (!seen.has(item.dto.id)) {
+      seen.add(item.dto.id);
+      combined.push(item);
+    }
+  }
+  return combined;
+}
+
 // --- GitHub Releases permanent storage helpers ---
 let cachedRepoPrivate: boolean | null = null;
 
@@ -276,11 +678,14 @@ function buildReleaseBody(meta: ParsedReleaseMeta): string {
     version: meta.version,
     description: cleanDesc,
     originalFilename: meta.originalFilename,
+    ...(meta.locked ? { locked: true } : {}),
+    ...(meta.externalUrl ? { externalUrl: meta.externalUrl } : {}),
+    ...(typeof meta.sizeBytes === 'number' && meta.sizeBytes > 0 ? { sizeBytes: meta.sizeBytes } : {}),
   });
   return `${cleanDesc ? `${cleanDesc}\n\n` : ''}<!-- WAGSIYUM_META:${payload} -->`;
 }
 
-function parseReleaseMeta(release: GitHubRelease, apkAsset: GitHubAsset): ParsedReleaseMeta {
+function parseReleaseMeta(release: GitHubRelease, apkAsset?: GitHubAsset): ParsedReleaseMeta {
   const body = release.body || '';
   const match = body.match(/<!--\s*WAGSIYUM_META:([\s\S]*?)\s*-->/);
   if (match && match[1]) {
@@ -292,28 +697,39 @@ function parseReleaseMeta(release: GitHubRelease, apkAsset: GitHubAsset): Parsed
     }
   }
   return {
-    appName: release.name || apkAsset.name.replace(/\.apk$/i, ''),
-    version: '1.0',
-    description: body.trim(),
-    originalFilename: apkAsset.name,
+    appName: release.name || (apkAsset ? apkAsset.name.replace(/\.apk$/i, '') : 'ዋግ ስዩም አፕሊኬሽን'),
+    version: release.tag_name || '1.0',
+    description: body.replace(/<!--[\s\S]*?-->/g, '').trim(),
+    originalFilename: apkAsset ? apkAsset.name : 'wag-siyum-app.apk',
   };
 }
 
 function mapReleaseToAdminDto(release: GitHubRelease): AdminApkDto | null {
   const apkAsset = release.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
-  if (!apkAsset) return null;
   const meta = parseReleaseMeta(release, apkAsset);
+  const verifiedExternal = meta.externalUrl ? parseAllowedExternalApkUrl(meta.externalUrl) : null;
+  if (!apkAsset && !verifiedExternal) return null;
+
+  const id = String(release.id);
+  const baseCount = apkAsset ? apkAsset.download_count || 0 : permanentDownloadCounts.get(id) || 0;
   return {
-    id: String(release.id),
-    appName: meta.appName || release.name || apkAsset.name.replace(/\.apk$/i, ''),
-    version: meta.version || '1.0',
+    id,
+    appName:
+      meta.appName ||
+      release.name ||
+      (apkAsset ? apkAsset.name.replace(/\.apk$/i, '') : 'ዋግ ስዩም አፕሊኬሽን'),
+    version: meta.version || release.tag_name || '1.0',
     description: meta.description || '',
-    originalFilename: meta.originalFilename || apkAsset.name,
-    sizeBytes: apkAsset.size,
+    originalFilename:
+      meta.originalFilename ||
+      (apkAsset ? apkAsset.name : verifiedExternal?.inferredFilename || 'wag-siyum-app.apk'),
+    sizeBytes: apkAsset ? apkAsset.size : meta.sizeBytes || 0,
     status: release.draft ? 'staged' : 'published',
     uploadedAt: release.created_at,
     publishedAt: release.draft ? null : release.published_at || release.created_at,
-    downloadCount: apkAsset.download_count || 0,
+    downloadCount: baseCount,
+    isPermanent: Boolean(meta.locked),
+    sourceType: 'github',
   };
 }
 
@@ -395,46 +811,58 @@ async function startServer(): Promise<void> {
 
   // Public API: get published APKs (no login required)
   app.get('/api/apps', async (_req, res) => {
-    if (isGitHubStorageActive()) {
-      try {
-        const releases = await listGitHubReleases();
-        const apps: PublicApkDto[] = releases
-          .filter((r) => !r.draft)
-          .map(mapReleaseToAdminDto)
-          .filter((item): item is AdminApkDto => item !== null)
+    try {
+      const permanentEntries = await getAllPermanentEntries();
+      const permanentPublic: PublicApkDto[] = permanentEntries.map(
+        ({ dto: { status: _status, uploadedAt: _uploadedAt, sourceType: _sourceType, ...pub } }) => pub
+      );
+
+      let dynamicPublic: PublicApkDto[] = [];
+      let loadedFromGitHub = false;
+
+      if (isGitHubStorageActive()) {
+        try {
+          const releases = await listGitHubReleases();
+          dynamicPublic = releases
+            .filter((r) => !r.draft)
+            .map(mapReleaseToAdminDto)
+            .filter((item): item is AdminApkDto => item !== null)
+            .sort((a, b) => {
+              const tA = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+              const tB = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+              return tB - tA;
+            })
+            .map(({ status: _status, uploadedAt: _uploadedAt, sourceType: _sourceType, ...pub }) => pub);
+          loadedFromGitHub = true;
+        } catch (err) {
+          console.warn('GitHub releases fetch failed, falling back to local storage:', err);
+        }
+      }
+
+      if (!loadedFromGitHub) {
+        dynamicPublic = readRecords()
+          .filter((item) => item.status === 'published')
           .sort((a, b) => {
             const tA = a.publishedAt ? Date.parse(a.publishedAt) : 0;
             const tB = b.publishedAt ? Date.parse(b.publishedAt) : 0;
             return tB - tA;
           })
-          .map(({ status: _status, uploadedAt: _uploadedAt, ...pub }) => pub);
-        res.json({ apps });
-        return;
-      } catch (err) {
-        console.warn('GitHub releases fetch failed, falling back to local storage:', err);
+          .map((item) => ({
+            id: item.id,
+            appName: item.appName,
+            version: item.version,
+            description: item.description,
+            originalFilename: item.originalFilename,
+            sizeBytes: item.sizeBytes,
+            publishedAt: item.publishedAt,
+            downloadCount: item.downloadCount,
+            isPermanent: Boolean(item.locked),
+          }));
       }
-    }
 
-    try {
-      const records = readRecords()
-        .filter((item) => item.status === 'published')
-        .sort((a, b) => {
-          const tA = a.publishedAt ? Date.parse(a.publishedAt) : 0;
-          const tB = b.publishedAt ? Date.parse(b.publishedAt) : 0;
-          return tB - tA;
-        })
-        .map((item) => ({
-          id: item.id,
-          appName: item.appName,
-          version: item.version,
-          description: item.description,
-          originalFilename: item.originalFilename,
-          sizeBytes: item.sizeBytes,
-          publishedAt: item.publishedAt,
-          downloadCount: item.downloadCount,
-        }));
-
-      res.json({ apps: records });
+      const seenIds = new Set(permanentPublic.map((a) => a.id));
+      const merged = [...permanentPublic, ...dynamicPublic.filter((a) => !seenIds.has(a.id))];
+      res.json({ apps: merged });
     } catch (err) {
       console.error('Failed to fetch public apps:', err);
       res.status(500).json({ error: 'አፕሊኬሽኖችን ማምጣት አልተቻለም።' });
@@ -445,8 +873,40 @@ async function startServer(): Promise<void> {
   app.get('/api/apps/:id/download', async (req, res) => {
     const { id } = req.params;
 
-    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
+    const permanentEntries = await getAllPermanentEntries();
+    const permanentMatch = permanentEntries.find((entry) => entry.dto.id === id);
+    if (permanentMatch) {
+      if (permanentMatch.localPath) {
+        const safePermPath = resolveSafePermanentApkPath(path.basename(permanentMatch.localPath));
+        if (!safePermPath || !fs.existsSync(safePermPath)) {
+          res.status(404).json({ error: 'የኤፒኬ ፋይሉ አልተገኘም።' });
+          return;
+        }
+        recordPermanentDownload(id);
+        const downloadName = sanitizeFilename(permanentMatch.dto.originalFilename);
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${downloadName.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`
+        );
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.sendFile(safePermPath);
+        return;
+      }
 
+      if (permanentMatch.externalUrl) {
+        const verified = parseAllowedExternalApkUrl(permanentMatch.externalUrl);
+        if (!verified) {
+          res.status(404).json({ error: 'ይህ አፕሊኬሽን አልተገኘም።' });
+          return;
+        }
+        recordPermanentDownload(id);
+        res.redirect(302, verified.url);
+        return;
+      }
+    }
+
+    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
       try {
         const release = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`);
         if (release.draft) {
@@ -454,7 +914,17 @@ async function startServer(): Promise<void> {
           return;
         }
         const apkAsset = release.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
+        const meta = parseReleaseMeta(release, apkAsset);
+
         if (!apkAsset) {
+          if (meta.externalUrl) {
+            const verified = parseAllowedExternalApkUrl(meta.externalUrl);
+            if (verified) {
+              recordPermanentDownload(id);
+              res.redirect(302, verified.url);
+              return;
+            }
+          }
           res.status(404).json({ error: 'የኤፒኬ ፋይሉ አልተገኘም።' });
           return;
         }
@@ -478,7 +948,6 @@ async function startServer(): Promise<void> {
           res.status(502).json({ error: 'ፋይሉን ማውረድ አልተቻለም።' });
           return;
         }
-        const meta = parseReleaseMeta(release, apkAsset);
         const downloadName = sanitizeFilename(meta.originalFilename || apkAsset.name);
         res.setHeader('Content-Type', 'application/vnd.android.package-archive');
         res.setHeader(
@@ -508,6 +977,21 @@ async function startServer(): Promise<void> {
     }
 
     const record = records[index];
+    if (record.externalUrl) {
+      const verified = parseAllowedExternalApkUrl(record.externalUrl);
+      if (!verified) {
+        res.status(404).json({ error: 'የኤፒኬ ፋይሉ አልተገኘም።' });
+        return;
+      }
+      records[index] = {
+        ...record,
+        downloadCount: record.downloadCount + 1,
+      };
+      writeRecords(records);
+      res.redirect(302, verified.url);
+      return;
+    }
+
     const safePath = resolveSafeApkPath(record.storedFilename);
     if (!safePath || !fs.existsSync(safePath)) {
       res.status(404).json({ error: 'የኤፒኬ ፋይሉ በሰርቨሩ ላይ አልተገኘም።' });
@@ -555,27 +1039,65 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Admin: List all APKs (staged + published)
+  // Admin: List all APKs (permanent + staged + published)
   app.get('/api/admin/apps', requireAdmin, async (_req, res) => {
-    if (isGitHubStorageActive()) {
-      try {
-        const releases = await listGitHubReleases();
-        const apps = releases
-          .map(mapReleaseToAdminDto)
-          .filter((item): item is AdminApkDto => item !== null)
-          .sort((a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt));
-        res.json({ apps, storageMode: 'github' });
-        return;
-      } catch (err) {
-        console.warn('GitHub admin list failed, falling back to local storage:', err);
-      }
-    }
-
     try {
-      const records = readRecords().sort(
-        (a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt)
-      );
-      res.json({ apps: records, storageMode: 'local' });
+      const permanentApps = (await getAllPermanentEntries()).map((entry) => entry.dto);
+
+      let storageReason: 'active' | 'missing_token' | 'invalid_token' | 'auth_rejected' | 'repo_error' =
+        !GITHUB_TOKEN
+          ? 'missing_token'
+          : !IS_VALID_GITHUB_TOKEN_FORMAT
+            ? 'invalid_token'
+            : githubAuthRejected
+              ? 'auth_rejected'
+              : 'active';
+
+      if (isGitHubStorageActive()) {
+        try {
+          const releases = await listGitHubReleases();
+          const ghApps = releases
+            .map(mapReleaseToAdminDto)
+            .filter((item): item is AdminApkDto => item !== null)
+            .sort((a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt));
+          const seenIds = new Set(permanentApps.map((a) => a.id));
+          res.json({
+            apps: [...permanentApps, ...ghApps.filter((a) => !seenIds.has(a.id))],
+            storageMode: 'github',
+            storageReason: 'active',
+            storageRepo: GITHUB_REPO,
+          });
+          return;
+        } catch (err) {
+          console.warn('GitHub admin list failed, falling back to local storage:', err);
+          storageReason = githubAuthRejected ? 'auth_rejected' : 'repo_error';
+        }
+      }
+
+      const records: AdminApkDto[] = readRecords()
+        .sort((a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt))
+        .map((item) => ({
+          id: item.id,
+          appName: item.appName,
+          version: item.version,
+          description: item.description,
+          originalFilename: item.originalFilename,
+          sizeBytes: item.sizeBytes,
+          status: item.status,
+          uploadedAt: item.uploadedAt,
+          publishedAt: item.publishedAt,
+          downloadCount: item.downloadCount,
+          isPermanent: Boolean(item.locked),
+          sourceType: 'local',
+        }));
+
+      const seenIds = new Set(permanentApps.map((a) => a.id));
+      res.json({
+        apps: [...permanentApps, ...records.filter((a) => !seenIds.has(a.id))],
+        storageMode: 'local',
+        storageReason,
+        storageRepo: GITHUB_REPO,
+      });
     } catch (err) {
       console.error('Failed to fetch admin apps:', err);
       res.status(500).json({ error: 'የአፕሊኬሽኖችን ዝርዝር ማምጣት አልተቻለም።' });
@@ -702,17 +1224,260 @@ async function startServer(): Promise<void> {
     res.status(201).json({ app: newRecord });
   });
 
-  // Admin: Publish staged APK ('ልቀቅ')
-  app.post('/api/admin/apps/:id/publish', requireAdmin, async (req, res) => {
+  // Admin: Register a permanent locked APK from a verified HTTPS release link (GitHub Releases / Drive)
+  app.post('/api/admin/permanent-link', requireAdmin, async (req, res) => {
+    const body = (req.body || {}) as {
+      apkUrl?: unknown;
+      appName?: unknown;
+      version?: unknown;
+      description?: unknown;
+    };
+
+    if (typeof body.apkUrl !== 'string' || !body.apkUrl.trim()) {
+      res.status(400).json({ error: 'እባክዎ ትክክለኛ የGitHub Release ወይም የGoogle Drive APK ሊንክ ያስገቡ።' });
+      return;
+    }
+
+    const rawUrl = body.apkUrl.trim();
+    let resolvedUrl = '';
+    let resolvedFilename = 'wag-siyum-app.apk';
+    let resolvedSizeBytes = 0;
+    let resolvedName: string | undefined;
+    let resolvedVersion: string | undefined;
+    let resolvedDesc: string | undefined;
+
+    const directCheck = parseAllowedExternalApkUrl(rawUrl);
+    if (directCheck) {
+      resolvedUrl = directCheck.url;
+      resolvedFilename = directCheck.inferredFilename;
+    } else {
+      const releaseCheck = await resolveGitHubReleaseTagInput(rawUrl);
+      if (!releaseCheck) {
+        res.status(400).json({
+          error:
+            'ሊንኩ ትክክለኛ አይደለም። እባክዎ ከGitHub Releases (.apk asset ወይም /releases/tag/ ሊንክ)፣ Google Drive ወይም Dropbox የተወሰደ HTTPS ሊንክ ያስገቡ።',
+        });
+        return;
+      }
+      resolvedUrl = releaseCheck.externalUrl;
+      resolvedFilename = releaseCheck.originalFilename;
+      resolvedSizeBytes = releaseCheck.sizeBytes;
+      resolvedName = releaseCheck.appName;
+      resolvedVersion = releaseCheck.version;
+      resolvedDesc = releaseCheck.description;
+    }
+
+    const fallbackName = resolvedFilename.replace(/\.apk$/i, '').replace(/[_-]+/g, ' ').trim();
+    const appName =
+      typeof body.appName === 'string' && body.appName.trim().length > 0
+        ? body.appName.trim().slice(0, 100)
+        : resolvedName || fallbackName || 'ዋግ ስዩም አድማሱ ወሰን አፕሊኬሽን';
+    const version =
+      typeof body.version === 'string' && body.version.trim().length > 0
+        ? body.version.trim().slice(0, 32)
+        : resolvedVersion || '1.0';
+    const description =
+      typeof body.description === 'string' && body.description.trim().length > 0
+        ? body.description.trim().slice(0, 400)
+        : (resolvedDesc || '').slice(0, 400);
+
+    if (isGitHubStorageActive()) {
+      try {
+        const tagName = `perm-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+        const release = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tag_name: tagName,
+            name: appName,
+            body: buildReleaseBody({
+              appName,
+              version,
+              description,
+              originalFilename: resolvedFilename,
+              locked: true,
+              externalUrl: resolvedUrl,
+              sizeBytes: resolvedSizeBytes,
+            }),
+            draft: false,
+            prerelease: false,
+          }),
+        });
+        const dto = mapReleaseToAdminDto(release);
+        if (!dto) {
+          throw new Error('Failed to map permanent release');
+        }
+        res.status(201).json({ app: dto, persistedIn: 'github' });
+        return;
+      } catch (err) {
+        console.error('Failed to persist permanent link on GitHub:', err);
+        res.status(502).json({
+          error: 'ቋሚ ሊንኩን GitHub ላይ ማስቀመጥ አልተቻለም። እባክዎ የGITHUB_TOKEN ፍቃድን ያረጋግጡ።',
+        });
+        return;
+      }
+    }
+
+    const id = `perm-link-${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const newRecord: ApkRecord = {
+      id,
+      appName,
+      version,
+      description,
+      originalFilename: resolvedFilename,
+      storedFilename: '',
+      sizeBytes: resolvedSizeBytes,
+      status: 'published',
+      uploadedAt: nowIso,
+      publishedAt: nowIso,
+      downloadCount: 0,
+      locked: true,
+      externalUrl: resolvedUrl,
+    };
+
+    const records = readRecords();
+    records.unshift(newRecord);
+    writeRecords(records);
+
+    res.status(201).json({
+      app: {
+        id: newRecord.id,
+        appName: newRecord.appName,
+        version: newRecord.version,
+        description: newRecord.description,
+        originalFilename: newRecord.originalFilename,
+        sizeBytes: newRecord.sizeBytes,
+        status: newRecord.status,
+        uploadedAt: newRecord.uploadedAt,
+        publishedAt: newRecord.publishedAt,
+        downloadCount: newRecord.downloadCount,
+        isPermanent: true,
+        sourceType: 'local',
+      } satisfies AdminApkDto,
+      persistedIn: 'local',
+    });
+  });
+
+  // Admin: Lock an already-published APK so admin cannot delete or unpublish it
+  app.post('/api/admin/apps/:id/lock', requireAdmin, async (req, res) => {
     const { id } = req.params;
 
-    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
+    const permanentEntries = await getAllPermanentEntries();
+    const existingPermanent = permanentEntries.find((entry) => entry.dto.id === id);
+    if (existingPermanent) {
+      res.json({ app: existingPermanent.dto });
+      return;
+    }
 
+    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
       try {
+        const release = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`);
+        if (release.draft) {
+          res.status(400).json({ error: 'ለመቆለፍ መጀመሪያ አፕሊኬሽኑን «ልቀቅ» ብለው መልቀቅ አለብዎት።' });
+          return;
+        }
+        const apkAsset = release.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
+        const meta = parseReleaseMeta(release, apkAsset);
+        const updatedBody = buildReleaseBody({
+          ...meta,
+          appName: meta.appName || release.name || undefined,
+          version: meta.version || release.tag_name || '1.0',
+          originalFilename:
+            meta.originalFilename || (apkAsset ? apkAsset.name : 'wag-siyum-app.apk'),
+          locked: true,
+        });
         const updated = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ draft: false }),
+          body: JSON.stringify({ body: updatedBody }),
+        });
+        const dto = mapReleaseToAdminDto(updated);
+        if (!dto) {
+          res.status(404).json({ error: 'አፕሊኬሽኑ አልተገኘም።' });
+          return;
+        }
+        res.json({ app: dto });
+        return;
+      } catch (err) {
+        console.error('GitHub lock error:', err);
+        res.status(502).json({ error: 'አፕሊኬሽኑን መቆለፍ አልተቻለም።' });
+        return;
+      }
+    }
+
+    if (!id || !/^[a-zA-Z0-9-]+$/.test(id)) {
+      res.status(400).json({ error: 'ልክ ያልሆነ መለያ።' });
+      return;
+    }
+
+    const records = readRecords();
+    const index = records.findIndex((item) => item.id === id);
+    if (index === -1) {
+      res.status(404).json({ error: 'አፕሊኬሽኑ አልተገኘም።' });
+      return;
+    }
+    if (records[index].status !== 'published') {
+      res.status(400).json({ error: 'ለመቆለፍ መጀመሪያ አፕሊኬሽኑን «ልቀቅ» ብለው መልቀቅ አለብዎት።' });
+      return;
+    }
+
+    const updatedRecord: ApkRecord = {
+      ...records[index],
+      locked: true,
+    };
+    records[index] = updatedRecord;
+    writeRecords(records);
+
+    res.json({
+      app: {
+        id: updatedRecord.id,
+        appName: updatedRecord.appName,
+        version: updatedRecord.version,
+        description: updatedRecord.description,
+        originalFilename: updatedRecord.originalFilename,
+        sizeBytes: updatedRecord.sizeBytes,
+        status: updatedRecord.status,
+        uploadedAt: updatedRecord.uploadedAt,
+        publishedAt: updatedRecord.publishedAt,
+        downloadCount: updatedRecord.downloadCount,
+        isPermanent: true,
+        sourceType: 'local',
+      } satisfies AdminApkDto,
+    });
+  });
+
+  // Admin: Publish staged APK ('ልቀቅ')
+  app.post('/api/admin/apps/:id/publish', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const body = (req.body || {}) as {
+      appName?: unknown;
+      version?: unknown;
+      description?: unknown;
+      lockPermanent?: unknown;
+    };
+    const lockPermanent = body.lockPermanent === true;
+
+    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
+      try {
+        const patchPayload: { draft: boolean; body?: string } = { draft: false };
+        if (lockPermanent) {
+          const current = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`);
+          const apkAsset = current.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
+          const meta = parseReleaseMeta(current, apkAsset);
+          patchPayload.body = buildReleaseBody({
+            ...meta,
+            appName: meta.appName || current.name || undefined,
+            version: meta.version || current.tag_name || '1.0',
+            originalFilename:
+              meta.originalFilename || (apkAsset ? apkAsset.name : 'wag-siyum-app.apk'),
+            locked: true,
+          });
+        }
+        const updated = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patchPayload),
         });
         const dto = mapReleaseToAdminDto(updated);
         if (!dto) {
@@ -739,12 +1504,6 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const body = (req.body || {}) as {
-      appName?: unknown;
-      version?: unknown;
-      description?: unknown;
-    };
-
     const existing = records[index];
     const updated: ApkRecord = {
       ...existing,
@@ -762,21 +1521,34 @@ async function startServer(): Promise<void> {
           : existing.description,
       status: 'published',
       publishedAt: new Date().toISOString(),
+      locked: lockPermanent ? true : existing.locked,
     };
 
     records[index] = updated;
     writeRecords(records);
 
-    res.json({ app: updated });
+    res.json({ app: { ...updated, isPermanent: Boolean(updated.locked), sourceType: 'local' } });
   });
 
-  // Admin: Unpublish APK
+  // Admin: Unpublish APK (blocked for permanent/locked apps)
   app.post('/api/admin/apps/:id/unpublish', requireAdmin, async (req, res) => {
     const { id } = req.params;
 
-    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
+    const permanentEntries = await getAllPermanentEntries();
+    if (permanentEntries.some((entry) => entry.dto.id === id)) {
+      res.status(403).json({ error: 'ይህ አፕሊኬሽን ቋሚ ስለሆነ በአድሚን አይደበቅም ወይም አይጠፋም።' });
+      return;
+    }
 
+    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
       try {
+        const current = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`);
+        const apkAsset = current.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
+        const meta = parseReleaseMeta(current, apkAsset);
+        if (meta.locked) {
+          res.status(403).json({ error: 'ይህ አፕሊኬሽን ቋሚ ስለሆነ በአድሚን አይደበቅም ወይም አይጠፋም።' });
+          return;
+        }
         const updated = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -806,6 +1578,10 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'አፕሊኬሽኑ አልተገኘም።' });
       return;
     }
+    if (records[index].locked) {
+      res.status(403).json({ error: 'ይህ አፕሊኬሽን ቋሚ ስለሆነ በአድሚን አይደበቅም ወይም አይጠፋም።' });
+      return;
+    }
 
     const updated: ApkRecord = {
       ...records[index],
@@ -814,17 +1590,28 @@ async function startServer(): Promise<void> {
     records[index] = updated;
     writeRecords(records);
 
-    res.json({ app: updated });
+    res.json({ app: { ...updated, isPermanent: false, sourceType: 'local' } });
   });
 
-  // Admin: Delete APK
+  // Admin: Delete APK (blocked for permanent/locked apps)
   app.delete('/api/admin/apps/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
 
-    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
+    const permanentEntries = await getAllPermanentEntries();
+    if (permanentEntries.some((entry) => entry.dto.id === id)) {
+      res.status(403).json({ error: 'ይህ አፕሊኬሽን ቋሚ ስለሆነ በአድሚን አይጠፋም።' });
+      return;
+    }
 
+    if (isGitHubStorageActive() && /^\d+$/.test(id)) {
       try {
         const release = await githubApiFetch<GitHubRelease>(`/repos/${GITHUB_REPO}/releases/${id}`);
+        const apkAsset = release.assets.find((asset) => asset.name.toLowerCase().endsWith('.apk'));
+        const meta = parseReleaseMeta(release, apkAsset);
+        if (meta.locked) {
+          res.status(403).json({ error: 'ይህ አፕሊኬሽን ቋሚ ስለሆነ በአድሚን አይጠፋም።' });
+          return;
+        }
         await githubApiFetch(`/repos/${GITHUB_REPO}/releases/${id}`, {
           method: 'DELETE',
         });
@@ -851,6 +1638,10 @@ async function startServer(): Promise<void> {
     const index = records.findIndex((item) => item.id === id);
     if (index === -1) {
       res.status(404).json({ error: 'አፕሊኬሽኑ አልተገኘም።' });
+      return;
+    }
+    if (records[index].locked) {
+      res.status(403).json({ error: 'ይህ አፕሊኬሽን ቋሚ ስለሆነ በአድሚን አይጠፋም።' });
       return;
     }
 

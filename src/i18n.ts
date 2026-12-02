@@ -112,6 +112,22 @@ export interface Translations {
     unknownError: string;
     storageGithubActive: string;
     storageLocalNotice: string;
+    statusPermanent: string;
+    lockBtn: string;
+    lockingBtn: string;
+    lockedSuccess: (name: string) => string;
+    permanentLinkTitle: string;
+    permanentLinkDesc: string;
+    apkUrlLabel: string;
+    apkUrlPlaceholder: string;
+    savePermanentLinkBtn: string;
+    savingPermanentLinkBtn: string;
+    permanentLinkSaved: (name: string) => string;
+    permanentLinkLocalTip: string;
+    lockOnPublishLabel: string;
+    storageInvalidToken: string;
+    storageAuthRejected: (repo: string) => string;
+    storageRepoError: (repo: string) => string;
   };
   footer: {
     copyright: (year: number) => string;
@@ -238,6 +254,27 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       unknownError: 'ያልታወቀ ስህተት ተከስቷል።',
       storageGithubActive: 'ቋሚ ማከማቻ (GitHub Releases) በርቷል — የተጫኑ ፋይሎች Render ቢታደስም አይጠፉም።',
       storageLocalNotice: 'ጊዜያዊ ማከማቻ ላይ ነው — በRender ላይ ፋይሎች ቋሚ እንዲሆኑ GITHUB_TOKEN ያስገቡ።',
+      statusPermanent: 'ቋሚ · አይጠፋም',
+      lockBtn: 'ቋሚ አድርግ',
+      lockingBtn: 'በመቆለፍ ላይ...',
+      lockedSuccess: (name) => `«${name}» ቋሚ ተደርጎ ተቆልፏል! ከዚህ በኋላ በአድሚን አይጠፋም።`,
+      permanentLinkTitle: 'ቋሚ የAPK ሊንክ ያገናኙ (GitHub Releases ወይም Google Drive)',
+      permanentLinkDesc:
+        'የጓደኛዎን GitHub ሳይነኩ የተለቀቀውን የAPK ማውረጃ ሊንክ እዚህ ያገናኙ — በቀጥታ ቋሚ ሆኖ ይቆለፋልና በአድሚን አይጠፋም።',
+      apkUrlLabel: 'የAPK ማውረጃ ሊንክ (HTTPS URL)',
+      apkUrlPlaceholder: 'https://github.com/.../releases/download/v1.0/app.apk',
+      savePermanentLinkBtn: 'ቋሚ አድርገህ አገናኝ',
+      savingPermanentLinkBtn: 'በማገናኘት ላይ...',
+      permanentLinkSaved: (name) => `«${name}» እንደ ቋሚ አፕሊኬሽን ተገናኝቷል!`,
+      permanentLinkLocalTip:
+        'ማሳሰቢያ: Render ቢተኛም እንዳይጠፋ GITHUB_TOKEN ወይም PERMANENT_APK_URL በRender Environment ውስጥ ያስገቡ።',
+      lockOnPublishLabel: 'ከተለቀቀ በኋላ ቋሚ ይሁን (በአድሚን እንዳይጠፋ)',
+      storageInvalidToken:
+        'የገባው GITHUB_TOKEN ቅርፅ ትክክል አይደለም (በghp_ ወይም github_pat_ መጀመር አለበት) — አሁን ጊዜያዊ ዲስክ ላይ ነው።',
+      storageAuthRejected: (repo) =>
+        `GitHub ለ${repo} የገባውን GITHUB_TOKEN አልተቀበለውም — ጊዜያዊ ዲስክ ላይ ስለሆነ Render ሲተኛ ይጠፋል።`,
+      storageRepoError: (repo) =>
+        `ከGitHub ሪፖዚተሪ (${repo}) ጋር መገናኘት አልተቻለም — ጊዜያዊ ዲስክ ላይ ነው።`,
     },
     footer: {
       copyright: (year) => `© ${year} ዋግ ስዩም አድማሱ ወሰን 2ኛ ደረጃ ትምህርት ቤት — የመተግበሪያ ማውረጃ ፖርታል`,
@@ -363,6 +400,27 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       unknownError: 'An unknown error occurred.',
       storageGithubActive: 'Permanent storage (GitHub Releases) is active — uploaded APKs persist across restarts.',
       storageLocalNotice: 'Using temporary local disk — add GITHUB_TOKEN on Render for permanent APK storage.',
+      statusPermanent: 'Permanent · Protected',
+      lockBtn: 'Lock Permanent',
+      lockingBtn: 'Locking...',
+      lockedSuccess: (name) => `"${name}" is now locked as permanent and cannot be deleted by admin.`,
+      permanentLinkTitle: 'Link a Permanent APK (GitHub Releases or Google Drive)',
+      permanentLinkDesc:
+        'Safely connect a published APK link without modifying anyone else’s repository. It is automatically locked so admin cannot delete it.',
+      apkUrlLabel: 'APK Download Link (HTTPS URL)',
+      apkUrlPlaceholder: 'https://github.com/.../releases/download/v1.0/app.apk',
+      savePermanentLinkBtn: 'Save as Permanent App',
+      savingPermanentLinkBtn: 'Linking...',
+      permanentLinkSaved: (name) => `"${name}" has been linked as a permanent protected app!`,
+      permanentLinkLocalTip:
+        'Note: Add GITHUB_TOKEN or PERMANENT_APK_URL in Render Environment Variables so this persists across server restarts.',
+      lockOnPublishLabel: 'Lock as permanent after publishing (prevent deletion)',
+      storageInvalidToken:
+        'The configured GITHUB_TOKEN format is invalid (must start with ghp_ or github_pat_) — currently using temporary disk.',
+      storageAuthRejected: (repo) =>
+        `GitHub rejected the GITHUB_TOKEN for ${repo} — currently using temporary disk (files clear on sleep).`,
+      storageRepoError: (repo) =>
+        `Could not connect to GitHub repository (${repo}) — currently using temporary disk.`,
     },
     footer: {
       copyright: (year) =>
